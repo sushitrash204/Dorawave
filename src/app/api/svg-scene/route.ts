@@ -1,0 +1,571 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { callUnifiedLlm } from '@/lib/llmProvider';
+import { ensureMangaSharedDefs } from '@/lib/mangaTextures';
+import { resolveLlmProvider } from '@/lib/resolveProvider';
+import {
+  applyLockedCharacterRigs,
+  applyLockedLocationLayers,
+  buildSmartContinuityContext,
+  remapAnimTracksToSvgIds,
+  validateSvgContinuity,
+  type SmartContinuityContext,
+} from '@/lib/svgContinuity';
+import type { ProjectSvgAssets, SceneItem } from '@/types/project';
+
+interface BatchSceneInput {
+  id: string;
+  order?: number;
+  title: string;
+  narration: string;
+  visualPrompt: string;
+  accentColor: string;
+  characterIds?: string[];
+  locationKey?: string;
+  propIds?: string[];
+}
+
+interface ParsedScenePayload {
+  svg: string;
+  animTracks: unknown[];
+  sfxCues: unknown[];
+  ambience: string;
+}
+
+function extractSvg(raw: string): string {
+  const cleaned = raw
+    .replace(/```(?:svg|xml|html)?/gi, '')
+    .replace(/```/g, '')
+    .trim();
+  const start = cleaned.indexOf('<svg');
+  const end = cleaned.lastIndexOf('</svg>');
+  if (start === -1) return '';
+  if (end !== -1 && end > start) {
+    return cleaned.slice(start, end + 6);
+  }
+  return '';
+}
+
+function parseTimelineBlock(raw: string): { animTracks: unknown[]; sfxCues: unknown[]; ambience: string } {
+  let animTracks: unknown[] = [];
+  let sfxCues: unknown[] = [];
+  let ambience = 'none';
+
+  const tlMatch = raw.match(/<TIMELINE_JSON>([\s\S]*?)<\/TIMELINE_JSON>/i);
+  if (tlMatch) {
+    try {
+      const cleanedJson = tlMatch[1].replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
+      const parsed = JSON.parse(cleanedJson);
+      animTracks = Array.isArray(parsed.animTracks) ? parsed.animTracks : [];
+      sfxCues = Array.isArray(parsed.sfxCues) ? parsed.sfxCues : [];
+      if (['none', 'rain', 'darkroom', 'night'].includes(String(parsed.ambience))) {
+        ambience = String(parsed.ambience);
+      }
+    } catch {}
+  }
+
+  return { animTracks, sfxCues, ambience };
+}
+
+function parseSinglePayload(raw: string): ParsedScenePayload {
+  const svg = extractSvg(raw);
+  const { animTracks, sfxCues, ambience } = parseTimelineBlock(raw);
+  return { svg, animTracks, sfxCues, ambience };
+}
+
+function parseBatchPayloads(rawText: string, requestedScenes: BatchSceneInput[]): Map<string, ParsedScenePayload> {
+  const out = new Map<string, ParsedScenePayload>();
+
+  // Strategy 1: Explicit <SCENE_RESULT id="...">...</SCENE_RESULT> blocks
+  const blockRe = /<SCENE_RESULT\b[^>]*\bid=["']?([^"'\s>]+)["']?[^>]*>([\s\S]*?)<\/SCENE_RESULT>/gi;
+  const blocks: Array<{ rawId: string; body: string }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = blockRe.exec(rawText)) !== null) {
+    blocks.push({ rawId: m[1].trim(), body: m[2] });
+  }
+
+  if (blocks.length > 0) {
+    const requestedById = new Map(requestedScenes.map((s) => [s.id, s]));
+    const unmatchedBlocks: Array<{ rawId: string; body: string }> = [];
+
+    for (const blk of blocks) {
+      if (requestedById.has(blk.rawId)) {
+        const parsed = parseSinglePayload(blk.body);
+        if (parsed.svg) out.set(blk.rawId, parsed);
+      } else {
+        unmatchedBlocks.push(blk);
+      }
+    }
+
+    // Match any remaining blocks by 1-based index or order if the model wrote id="1" instead of exact id
+    const missingScenes = requestedScenes.filter((s) => !out.has(s.id));
+    for (let i = 0; i < unmatchedBlocks.length && i < missingScenes.length; i++) {
+      const blk = unmatchedBlocks[i];
+      const parsed = parseSinglePayload(blk.body);
+      if (!parsed.svg) continue;
+      const numericIdx = Number.parseInt(blk.rawId.replace(/[^0-9]/g, ''), 10);
+      const targetByOrder =
+        Number.isFinite(numericIdx) && numericIdx >= 1 && numericIdx <= requestedScenes.length
+          ? requestedScenes[numericIdx - 1]
+          : null;
+      const target = targetByOrder && !out.has(targetByOrder.id) ? targetByOrder : missingScenes[i];
+      if (target && !out.has(target.id)) {
+        out.set(target.id, parsed);
+      }
+    }
+  }
+
+  // Strategy 2: Fallback sequential <svg>...</svg> (+ optional following <TIMELINE_JSON>) if wrapper tags were omitted
+  if (out.size === 0) {
+    const svgRe = /<svg\b[\s\S]*?<\/svg>/gi;
+    const svgMatches: Array<{ svg: string; endIndex: number }> = [];
+    let sm: RegExpExecArray | null;
+    while ((sm = svgRe.exec(rawText)) !== null) {
+      svgMatches.push({ svg: sm[0], endIndex: sm.index + sm[0].length });
+    }
+
+    for (let i = 0; i < svgMatches.length && i < requestedScenes.length; i++) {
+      const current = svgMatches[i];
+      const nextStart = i + 1 < svgMatches.length ? rawText.indexOf(svgMatches[i + 1].svg, current.endIndex) : rawText.length;
+      const trailingSlice = rawText.slice(current.endIndex, nextStart > current.endIndex ? nextStart : rawText.length);
+      const tl = parseTimelineBlock(trailingSlice);
+      out.set(requestedScenes[i].id, {
+        svg: current.svg,
+        animTracks: tl.animTracks,
+        sfxCues: tl.sfxCues,
+        ambience: tl.ambience,
+      });
+    }
+  }
+
+  return out;
+}
+
+function buildCoreSvgContract(
+  viewBox: string,
+  palette?: { bgColor?: string; frameColor?: string; name?: string }
+): string {
+  const bg = palette?.bgColor || '#0b0c0e';
+  const rim = palette?.frameColor || '#eae3d2';
+  return `SVG & 4-TIER MOTION COMIC RIGGING CONTRACT (STRICT VISUAL CONSISTENCY):
+- Every <svg> MUST start with <svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}"> and end with </svg>.
+- UNIFIED ART DIRECTION: Same master Dark Manga / Film-Noir artist, crisp ink stroke weight (2-3px), strong silhouettes and dramatic lighting across EVERY scene.
+- SHARED PRE-LOADED MANGA TEXTURES (ALREADY INJECTED — USE THEM DIRECTLY without redefining!):
+  * url(#dw-hatch) — diagonal ink hatching for shadows & coats
+  * url(#dw-cross) — dense cross-hatching for deep noir walls & corners
+  * url(#dw-halftone) — manga screentone dots for midtones & skies
+  * url(#dw-brick) — dark brick wall texture
+  * url(#dw-wood) — dark wood grain for tables, doors & floors
+  * url(#dw-red-cone), url(#dw-warm-cone), url(#dw-cold-glow) — volumetric radial light cones/glows
+- LOCKED COLOR PALETTE${palette?.name ? ` (${palette.name})` : ''}:
+  * Deep shadow/ink base: ${bg}, #060709, #12141a
+  * Highlight / rim-light: ${rim}, #f4f1ea
+  * Spot accent: use ONLY the scene's accent color (NO random neon purple/green outside palette).
+- CHARACTER IDENTITY LOCK: Treat the protagonist description in the Global Story Style Bible as a model sheet. Repeat the same hair silhouette, face/profile, outfit layers, body proportions, signature prop, and accent details in every scene; do not redesign them between shots. If no details were supplied, infer one simple distinctive design from the story and repeat it consistently.
+- CHARACTER READABILITY (PRIORITY OVER DECORATION): When a person is the scene's focal subject, make them unmistakably readable: occupy about 35–60% of frame height for medium/full-body compositions (or use a deliberate close-up), keep head/torso/arms separated from background shapes, and show a clear pose plus recognizable outfit/prop. Never use a tiny generic black blob as the protagonist.
+- STYLE BIBLE OVERRIDES DEFAULT HUMAN FORM: Always obey the Global Story Style Bible first! If the Style Bible requests crisp dark silhouettes / Film-Noir / Limbo / "no eyes, nose, mouth", NEVER draw eyes, eyebrows, nose, mouth, or wireframe face lines — even if a scene prompt mentions "squinting", "looking", or "expression". Convey emotion purely through head tilt, shoulder posture, raised collar, hands, and crisp rim-light edges (${rim}). Otherwise, use clean manga anatomy with crisp 2-3px ink edges and subtle rim-light (${rim}).
+- NO REDECLARED DEFS & NO BAKED SUBTITLES:
+  * NEVER redefine any id starting with "dw-" inside <defs> (dw-hatch, dw-cross, dw-halftone, dw-brick, dw-wood, dw-red-cone, dw-warm-cone, dw-cold-glow are already pre-loaded!).
+  * NEVER draw subtitles, narration text, fake chapter headers, or bordered caption boxes (<text>, "CHAPTER ...", subtitle bars) anywhere inside the SVG — Dorawave renders live subtitles separately! (Only tiny in-world diegetic signage like "BATH" or a clock "21:00" is allowed.)
+- ENVIRONMENT IDENTITY LOCK: Treat locations described in the Global Story Style Bible and Full Story Arc as reusable location model sheets. When a scene returns to a place, preserve its architecture, floor/wall materials, window/door placement, major furniture, signage, and distinctive props. Do not randomly redesign a recurring location. For a new location, establish 2–4 memorable visual anchors and carry them consistently into later scenes there.
+- ENVIRONMENT READABILITY (EQUAL PRIORITY): Draw a complete, legible setting—not an empty gradient or vague dark wall. Give each scene a clear foreground, midground, and background; show recognizable architectural geometry and a few story-relevant objects with clean silhouettes, controlled linework, and intentional detail. Keep the focal character/prop clearly separated from the environment; background detail must support the story and never bury the subject.
+- SCENE-TO-SCENE CONTINUITY: Vary camera angle, framing, weather, and lighting only when the scene calls for it; preserve the underlying location identity. Use establishing views when introducing a location, then closer compositions that retain at least one recognizable spatial anchor.
+- NEVER use <filter> or feGaussianBlur (use radialGradient / dw-*-cone for glows). Keep bottom 24% dark (${bg}) for subtitles.
+- REQUIRED 4-TIER PARALLAX LAYERS right after <defs>:
+  <g id="bg"> (0.30x — sky, walls, windows, distant silhouettes)
+  <g id="mid"> (0.65x — doorway, tables, props, machinery, cabinets)
+  <g id="subject"> (1.00x — hero character / focal subject rigged in parent-child <g> tree)
+  <g id="light"> (1.00x — light cones, glows, beams, reflections)
+  <g id="fg"> (1.45x — dark blurred/framed foreground edge silhouettes for 3D depth)
+- SUBJECT LAYER: Place each visible character under <g id="subject"> using unique prefixed IDs: <g id="char-<id>-root" data-pivot="px,py"> with children char-<id>-head, char-<id>-torso, char-<id>-arm-l, char-<id>-arm-r, char-<id>-prop (or #char-root when only one unnamed protagonist exists). Character must remain the visual focal point; keep important features out of the subtitle-safe bottom 24% whenever possible.
+- PARENT-CHILD PIVOT RIGGING (ANTI-GAP RULE):
+  * Wrap moving parts in nested <g id="unique-id" data-pivot="px,py"> with exact joint coordinates in viewBox space!
+  * Example: #char-<id>-root (feet) -> #char-<id>-torso (hips) -> #char-<id>-head (neck), #char-<id>-arm-r (shoulder) -> #char-<id>-forearm-r (elbow), #char-<id>-coat-tail (waist).
+  * Overlap rounded joint caps so rotating parts NEVER tear open or leave gaps; keep background closed behind moving objects.
+
+ANIMTRACKS CONTRACT (inside <TIMELINE_JSON>):
+- ambience: "none" | "rain" | "darkroom" | "night"
+- EVERY animTracks[].target MUST match an exact id attribute present inside your <svg> output (no invented or stale IDs!).
+- animTracks[]: { target (exact id without #), mode ("tween"|"oscillate"|"flicker"|"vibrate"), fromT (0..1), toT (0..1), rot [a,b], tx [a,b], ty [a,b], scale [a,b], opacity [a,b], speed, phase }
+  NOTE: For "oscillate", [a,b] are exact min and max values (e.g. rot: [-4, 4], scale: [0.98, 1.02], tx: [-8, 8]).
+- sfxCues[]: { atT (0..1), type ("bass"|"knock"|"bell"|"buzz"), shake (true/false) } — time dramatic cues to exact narrative beats!`;
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const { protocol, baseUrl, apiKey, bearerToken, googleProjectId, authMode, isLocal } = await resolveLlmProvider(
+      req,
+      body
+    );
+
+    if (!apiKey && !bearerToken && !isLocal) {
+      return NextResponse.json(
+        { error: `Chưa cấu hình API Key cho provider (${protocol}). Vào tab Cài đặt API để nhập key hoặc đăng nhập OAuth.` },
+        { status: 400 }
+      );
+    }
+
+    const model = String(body.model ?? 'gemini-3.5-flash-lite').replace(/^models\//, '').trim() || 'gemini-3.5-flash-lite';
+    const styleBible = String(body.styleBible ?? '').trim();
+    const storyOutline = String(body.storyOutline ?? '').trim();
+    const prevSceneSummary = String(body.prevSceneSummary ?? '').trim();
+    const paletteInfo =
+      body.palette && typeof body.palette === 'object'
+        ? (body.palette as { bgColor?: string; frameColor?: string; name?: string })
+        : undefined;
+    const aspectRatio = body.aspectRatio === '16:9' ? '16:9' : body.aspectRatio === '1:1' ? '1:1' : '9:16';
+    const viewBox =
+      aspectRatio === '16:9' ? '0 0 1920 1080' : aspectRatio === '1:1' ? '0 0 1080 1080' : '0 0 1080 1920';
+    const requestedMaxTokens = Number(body.maxOutputTokens) || 0;
+    const incomingContinuity =
+      body.continuityContext && typeof body.continuityContext === 'object'
+        ? (body.continuityContext as Partial<SmartContinuityContext>)
+        : null;
+    const incomingSvgAssets =
+      body.svgAssets && typeof body.svgAssets === 'object' ? (body.svgAssets as ProjectSvgAssets) : undefined;
+
+    // --- MULTI-SCENE BATCH MODE ---
+    if (Array.isArray(body.scenes) && body.scenes.length > 0) {
+      const scenes: BatchSceneInput[] = body.scenes
+        .slice(0, 6)
+        .map((s: Record<string, unknown>, idx: number) => ({
+          id: String(s.id || `scene_${idx + 1}`).trim(),
+          order: typeof s.order === 'number' ? s.order : idx + 1,
+          title: String(s.title ?? `Cảnh ${idx + 1}`).trim(),
+          narration: String(s.narration ?? '').trim(),
+          visualPrompt: String(s.visualPrompt ?? s.narration ?? '').trim(),
+          accentColor: typeof s.accentColor === 'string' && s.accentColor.trim() ? s.accentColor.trim() : '#ffd45a',
+          characterIds: Array.isArray(s.characterIds)
+            ? s.characterIds.map((x) => String(x || '').trim()).filter(Boolean)
+            : undefined,
+          locationKey: typeof s.locationKey === 'string' && s.locationKey.trim() ? s.locationKey.trim() : undefined,
+          propIds: Array.isArray(s.propIds)
+            ? s.propIds.map((x) => String(x || '').trim()).filter(Boolean)
+            : undefined,
+        }))
+        .filter((s: BatchSceneInput) => Boolean(s.visualPrompt || s.narration || s.title));
+
+      if (scenes.length === 0) {
+        return NextResponse.json({ error: 'Danh sách cảnh gửi lên bị rỗng.' }, { status: 400 });
+      }
+
+      const batchContinuity =
+        typeof incomingContinuity?.promptBlock === 'string'
+          ? {
+              promptBlock: incomingContinuity.promptBlock,
+              expectedCharacterIds: Array.isArray(incomingContinuity.expectedCharacterIds)
+                ? incomingContinuity.expectedCharacterIds
+                : [],
+              absentCharacterIds: Array.isArray(incomingContinuity.absentCharacterIds)
+                ? incomingContinuity.absentCharacterIds
+                : [],
+            }
+          : incomingSvgAssets
+          ? buildSmartContinuityContext({
+              targetScenes: scenes.map((sc) => ({
+                ...sc,
+                order: sc.order || 1,
+                caption: sc.narration,
+                cameraMotion: 'zoom-in',
+                durationSec: 5,
+                status: 'draft',
+              })) as SceneItem[],
+              allScenes: scenes.map((sc) => ({
+                ...sc,
+                order: sc.order || 1,
+                caption: sc.narration,
+                cameraMotion: 'zoom-in',
+                durationSec: 5,
+                status: 'draft',
+              })) as SceneItem[],
+              svgAssets: incomingSvgAssets,
+              isOpencode: protocol === 'opencode-cli',
+            })
+          : null;
+
+      const scenesPromptBlock = scenes
+        .map(
+          (sc, i) => `### SCENE ${i + 1} (EXACT ID: ${sc.id})
+- Order: #${sc.order}
+- Title: ${sc.title}
+- Spot accent color: ${sc.accentColor}${
+            Array.isArray(sc.characterIds)
+              ? `\n- Characters present in THIS scene: ${sc.characterIds.length > 0 ? sc.characterIds.join(', ') : 'NONE (do not draw any character)'}`
+              : ''
+          }${sc.locationKey ? `\n- Location key: ${sc.locationKey}` : ''}${
+            Array.isArray(sc.propIds) && sc.propIds.length > 0 ? `\n- Key props: ${sc.propIds.join(', ')}` : ''
+          }
+- Narration: ${sc.narration}
+- Visual prompt: ${sc.visualPrompt}`
+        )
+        .join('\n\n');
+
+      const prompt = `You are a master Dark-Manga Motion Comic Director & Technical SVG Rigging Artist.
+Illustrate and rig ALL ${scenes.length} consecutive scenes below in ONE response while keeping character silhouettes, proportions, wardrobe, lighting mood, and visual continuity consistent across the entire batch!
+
+OUTPUT FORMAT (STRICT — NO markdown fences, NO extra prose outside the tags):
+Repeat the exact <SCENE_RESULT> wrapper once for EACH scene using its exact id:
+
+<SCENE_RESULT id="${scenes[0].id}">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}">
+...full detailed 4-layer rigged SVG for this scene...
+</svg>
+<TIMELINE_JSON>
+{
+  "ambience": "rain",
+  "animTracks": [ ...4 to 7 pivot-rigged animation tracks... ],
+  "sfxCues": [ { "atT": 0.45, "type": "bass", "shake": true } ]
+}
+</TIMELINE_JSON>
+</SCENE_RESULT>
+
+IMPORTANT: Output ALL ${scenes.length} <SCENE_RESULT> blocks in full detail — do NOT skip or abbreviate later scenes!
+
+${buildCoreSvgContract(viewBox, paletteInfo)}
+
+${styleBible ? `Global Story Style Bible:\n${styleBible}\n` : ''}${batchContinuity?.promptBlock ? `${batchContinuity.promptBlock}\n\n` : ''}${storyOutline ? `Full Story Arc (keep character design, rooms, props & mood consistent across all scenes):\n${storyOutline}\n` : ''}${prevSceneSummary ? `Continuity Before This Batch:\n${prevSceneSummary}\n` : ''}
+SCENES TO DIRECT & ILLUSTRATE (${scenes.length} scenes):
+
+${scenesPromptBlock}`;
+
+      const maxOutputTokens =
+        requestedMaxTokens > 0
+          ? Math.max(4096, Math.min(65536, requestedMaxTokens))
+          : Math.min(32768, Math.max(8192, scenes.length * 7000));
+      const timeoutMs = Math.min(180_000, 65_000 + scenes.length * 25_000);
+
+      const result = await callUnifiedLlm({
+        protocol,
+        baseUrl,
+        apiKey,
+        bearerToken,
+        googleProjectId,
+        streamResponses: authMode === 'chatgpt-oauth',
+        model,
+        fallbackModels: ['gemini-3.5-flash-lite', 'gemini-2.5-flash'],
+        prompt,
+        temperature: 0.72,
+        maxOutputTokens,
+        timeoutMs,
+        abortSignal: req.signal,
+      });
+
+      const parsedMap = parseBatchPayloads(result.text, scenes);
+      const results = scenes.map((sc) => {
+        const hit = parsedMap.get(sc.id);
+        if (hit && hit.svg) {
+          const rawSvg = hit.svg;
+          const finalSvg = ensureMangaSharedDefs(rawSvg);
+          const remappedRes = remapAnimTracksToSvgIds(finalSvg, hit.animTracks);
+          const scExpectedChars = Array.isArray(sc.characterIds) ? sc.characterIds : [];
+          const scAbsentChars = Array.isArray(sc.characterIds)
+            ? (batchContinuity?.expectedCharacterIds || []).filter((id) => !scExpectedChars.includes(id)).concat(batchContinuity?.absentCharacterIds || [])
+            : batchContinuity?.absentCharacterIds || [];
+          const continuityWarnings = validateSvgContinuity({
+            svg: rawSvg,
+            animTracks: remappedRes.tracks,
+            expectedCharacterIds: scExpectedChars,
+            absentCharacterIds: scAbsentChars,
+          });
+          return {
+            id: sc.id,
+            ok: true,
+            svg: finalSvg,
+            animTracks: remappedRes.tracks,
+            sfxCues: hit.sfxCues,
+            ambience: hit.ambience,
+            continuityWarnings,
+          };
+        }
+        return {
+          id: sc.id,
+          ok: false,
+          error: `Model ${result.modelUsed} bỏ sót hoặc cắt cụt SVG cho "${sc.title}".`,
+        };
+      });
+
+      const successCount = results.filter((r) => r.ok).length;
+      if (successCount === 0) {
+        return NextResponse.json(
+          { error: `Model ${result.modelUsed} không trả về thẻ <svg> hoàn chỉnh nào cho batch ${scenes.length} cảnh.` },
+          { status: 502 }
+        );
+      }
+
+      return NextResponse.json({
+        results,
+        requestedCount: scenes.length,
+        successCount,
+        modelUsed: result.modelUsed,
+        protocolUsed: result.protocolUsed,
+        attempts: result.attempts,
+      });
+    }
+
+    // --- SINGLE-SCENE MODE ---
+    const title = String(body.title ?? '').trim();
+    const narration = String(body.narration ?? '').trim();
+    const visualPrompt = String(body.visualPrompt ?? narration).trim();
+    const accentColor = typeof body.accentColor === 'string' ? body.accentColor : '#ffd45a';
+    const singleCharacterIds = Array.isArray(body.characterIds)
+      ? body.characterIds.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+      : undefined;
+    const singleLocationKey =
+      typeof body.locationKey === 'string' && body.locationKey.trim() ? body.locationKey.trim() : undefined;
+    const lockedLocationSvg =
+      typeof body.lockedLocationSvg === 'string' && body.lockedLocationSvg.trim()
+        ? body.lockedLocationSvg.trim()
+        : '';
+    const lockedCharacterSvgs =
+      body.lockedCharacterSvgs && typeof body.lockedCharacterSvgs === 'object'
+        ? (body.lockedCharacterSvgs as Record<string, string>)
+        : null;
+    const lockedCharIds = lockedCharacterSvgs
+      ? Object.keys(lockedCharacterSvgs).filter((k) => Boolean(lockedCharacterSvgs[k]?.trim()))
+      : [];
+    const singlePropIds = Array.isArray(body.propIds)
+      ? body.propIds.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+      : undefined;
+
+    if (!visualPrompt) {
+      return NextResponse.json({ error: 'Thiếu mô tả cảnh để tạo SVG.' }, { status: 400 });
+    }
+
+    const singleContinuity =
+      typeof incomingContinuity?.promptBlock === 'string'
+        ? {
+            promptBlock: incomingContinuity.promptBlock,
+            expectedCharacterIds: Array.isArray(incomingContinuity.expectedCharacterIds)
+              ? incomingContinuity.expectedCharacterIds
+              : singleCharacterIds || [],
+            absentCharacterIds: Array.isArray(incomingContinuity.absentCharacterIds)
+              ? incomingContinuity.absentCharacterIds
+              : [],
+          }
+        : incomingSvgAssets
+        ? buildSmartContinuityContext({
+            targetScenes: [
+              {
+                id: 'single',
+                order: 1,
+                title,
+                narration,
+                caption: narration,
+                visualPrompt,
+                cameraMotion: 'zoom-in',
+                accentColor,
+                durationSec: 5,
+                characterIds: singleCharacterIds,
+                locationKey: singleLocationKey,
+                propIds: singlePropIds,
+                status: 'draft',
+              },
+            ],
+            allScenes: [
+              {
+                id: 'single',
+                order: 1,
+                title,
+                narration,
+                caption: narration,
+                visualPrompt,
+                cameraMotion: 'zoom-in',
+                accentColor,
+                durationSec: 5,
+                characterIds: singleCharacterIds,
+                locationKey: singleLocationKey,
+                propIds: singlePropIds,
+                status: 'draft',
+              },
+            ],
+            svgAssets: incomingSvgAssets,
+            isOpencode: protocol === 'opencode-cli',
+          })
+        : null;
+
+    const prompt = `You are a master Dark-Manga Motion Comic Director & Technical SVG Rigging Artist.
+Output EXACTLY TWO blocks in this format (NO markdown fences, NO extra text):
+
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}">
+...your full SVG illustration here...
+</svg>
+<TIMELINE_JSON>
+{
+  "ambience": "rain",
+  "animTracks": [ ...4 to 7 pivot-rigged animation tracks... ],
+  "sfxCues": [ { "atT": 0.45, "type": "bass", "shake": true } ]
+}
+</TIMELINE_JSON>
+
+${buildCoreSvgContract(viewBox, paletteInfo)}
+- Use spot accent color ${accentColor}.
+
+${styleBible ? `Global Story Style Bible:\n${styleBible}\n` : ''}${lockedLocationSvg ? `HARD LOCATION LOCK ACTIVE: Output empty placeholder <g id="bg"/> and <g id="mid"/> — Dorawave will merge the exact canonical #bg and #mid layers verbatim! Put ALL illustration detail into #subject, #light, #fg and animTracks (aligned to the reference scene's floor/door/clock coordinates).\n` : ''}${lockedCharIds.length > 0 ? `HARD CHARACTER LOCK ACTIVE for [${lockedCharIds.join(', ')}]: DO NOT redraw these characters' body/head/coat/face! Inside <g id="subject">, output ONLY an empty placeholder <g id="char-<id>-root" transform="translate(tx,ty) scale(s)"/> positioned/scaled for this scene (use negative scaleX only if mirroring). Dorawave will merge the EXACT canonical character rig verbatim — still output animTracks targeting its existing child IDs!\n` : ''}${singleContinuity?.promptBlock ? `${singleContinuity.promptBlock}\n\n` : ''}${storyOutline ? `Full Story Arc (keep character design, rooms, props & mood consistent across all scenes):\n${storyOutline}\n` : ''}${prevSceneSummary ? `Previous Scene Continuity:\n${prevSceneSummary}\n` : ''}
+Scene to direct & illustrate:
+- Title: ${title}${
+      Array.isArray(singleCharacterIds)
+        ? `\n- Characters present in THIS scene: ${singleCharacterIds.length > 0 ? singleCharacterIds.join(', ') : 'NONE (do not draw any character)'}`
+        : ''
+    }${singleLocationKey ? `\n- Location key: ${singleLocationKey}` : ''}${
+      Array.isArray(singlePropIds) && singlePropIds.length > 0 ? `\n- Key props: ${singlePropIds.join(', ')}` : ''
+    }
+- Narration: ${narration}
+- Visual prompt: ${visualPrompt}`;
+
+    const maxOutputTokens =
+      requestedMaxTokens > 0 ? Math.max(4096, Math.min(65536, requestedMaxTokens)) : 8192;
+
+    const result = await callUnifiedLlm({
+      protocol,
+      baseUrl,
+      apiKey,
+      bearerToken,
+      googleProjectId,
+      streamResponses: authMode === 'chatgpt-oauth',
+      model,
+      fallbackModels: ['gemini-3.5-flash-lite', 'gemini-2.5-flash'],
+      prompt,
+      temperature: 0.72,
+      maxOutputTokens,
+      timeoutMs: protocol === 'opencode-cli' ? 140_000 : 85_000,
+      abortSignal: req.signal,
+    });
+
+    const parsed = parseSinglePayload(result.text);
+    if (!parsed.svg) {
+      return NextResponse.json(
+        { error: `Model ${result.modelUsed} không trả về thẻ <svg> hoàn chỉnh.` },
+        { status: 502 }
+      );
+    }
+
+    let mergedSvg = lockedLocationSvg
+      ? applyLockedLocationLayers(parsed.svg, lockedLocationSvg)
+      : parsed.svg;
+    if (lockedCharacterSvgs && lockedCharIds.length > 0) {
+      mergedSvg = applyLockedCharacterRigs(mergedSvg, lockedCharacterSvgs);
+    }
+    const finalSvg = ensureMangaSharedDefs(mergedSvg);
+    const remappedRes = remapAnimTracksToSvgIds(finalSvg, parsed.animTracks);
+    const continuityWarnings = validateSvgContinuity({
+      svg: mergedSvg,
+      animTracks: remappedRes.tracks,
+      expectedCharacterIds: singleContinuity?.expectedCharacterIds || singleCharacterIds,
+      absentCharacterIds: singleContinuity?.absentCharacterIds,
+    });
+
+    return NextResponse.json({
+      svg: finalSvg,
+      animTracks: remappedRes.tracks,
+      sfxCues: parsed.sfxCues,
+      ambience: parsed.ambience,
+      continuityWarnings,
+      modelUsed: result.modelUsed,
+      protocolUsed: result.protocolUsed,
+      attempts: result.attempts,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Lỗi không xác định khi tạo SVG.';
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}

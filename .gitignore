@@ -1,0 +1,13 @@
+node_modules/
+.next/
+out/
+build/
+.env*.local
+.dorawave-chatgpt-auth.json
+.dorawave-google-auth.json
+*.tsbuildinfo
+next-env.d.ts
+.DS_Store
+data/
+tiem_rua_anh_*.html
+tiem_rua_anh_*.json
