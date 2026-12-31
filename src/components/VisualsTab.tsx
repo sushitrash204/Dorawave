@@ -113,6 +113,7 @@ export default function VisualsTab({
   const [qaBusyId, setQaBusyId] = useState<string | null>(null);
   const [fixPrompts, setFixPrompts] = useState<Record<string, string>>({});
   const [sendCurrentSvgOnFix, setSendCurrentSvgOnFix] = useState(true);
+  const [cleanSvgMode, setCleanSvgMode] = useState(true);
   const [prevSvgBackup, setPrevSvgBackup] = useState<
     Record<string, { svgCode: string; animTracks?: SceneItem['animTracks']; svgQa?: SceneItem['svgQa'] }>
   >({});
@@ -203,9 +204,26 @@ export default function VisualsTab({
             artStyleId: project.artStyleId || 'ink-noir',
             rigMotionMode: project.rigMotionMode || 'cutout',
             styleBible: project.styleBible || '',
-            referenceSvg: project.referenceSvg || undefined,
+            referenceSvg:
+              project.referenceSvg ||
+              (cleanSvgMode
+                ? project.scenes.find((s) => s.id !== scene.id && s.svgCode?.trim())?.svgCode
+                : undefined) ||
+              undefined,
             previousSvg: previousSvg || undefined,
             qaFeedback: qaFeedback || undefined,
+            cleanMode: cleanSvgMode || undefined,
+            characterDna: (() => {
+              const cast = project.svgAssets?.cast || [];
+              if (cast.length === 0) return undefined;
+              const activeIds = new Set(resolved.characterIds);
+              const matched = activeIds.size > 0
+                ? cast.filter((c) => activeIds.has(slugifyEntityId(c.id)))
+                : cast.slice(0, 3);
+              return matched.length > 0
+                ? matched.map((c) => `- ${c.label}: ${c.visualDesc}`).join('\n')
+                : undefined;
+            })(),
             storyOutline: buildStoryOutline(project.scenes),
             palette: {
               name: activePalette.name,
@@ -432,6 +450,7 @@ export default function VisualsTab({
       artStyleId: project.artStyleId || 'ink-noir',
       styleBible: project.styleBible || '',
       referenceSvg: project.referenceSvg,
+      cleanMode: cleanSvgMode,
       svgQaEnabled: project.svgQaEnabled,
       svgQaThreshold: project.svgQaThreshold,
       svgQaMaxRetries: project.svgQaMaxRetries,
@@ -963,6 +982,20 @@ export default function VisualsTab({
             );
           })()}
 
+          {/* Clean / Freeform SVG mode toggle (Gemini-Web Lineless Canvas quality) */}
+          <label className="flex items-center gap-1.5 rounded-lg bg-[#f8f9fb] border border-[#e5e7eb] px-2.5 py-1.5 text-[11px] text-[#374151] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={cleanSvgMode}
+              onChange={(e) => setCleanSvgMode(e.target.checked)}
+              className="accent-[#2563eb]"
+            />
+            <span>
+              <strong>Canvas Lineless (đẹp kiểu Gemini Web)</strong>{' '}
+              <span className="text-[#6b7280] text-[10px]">— tự neo màu từ Cảnh 1 + DNA nhân vật</span>
+            </span>
+          </label>
+
           {/* Primary Actions */}
           <div className="grid grid-cols-2 gap-2">
             <button
@@ -991,7 +1024,7 @@ export default function VisualsTab({
                 onClick={generateAllMissingSvg}
                 className="studio-btn-secondary py-2 px-3 text-xs cursor-pointer"
               >
-                Vẽ hết ({batchCfg.svgScenesPerChunk} cảnh/chunk)
+                Vẽ hết ({cleanSvgMode ? 'Canvas 1 cảnh/lượt' : `${batchCfg.svgScenesPerChunk} cảnh/chunk`})
               </button>
             )}
           </div>

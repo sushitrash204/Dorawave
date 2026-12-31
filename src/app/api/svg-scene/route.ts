@@ -507,6 +507,115 @@ ${scenesPromptBlock}`;
           })
         : null;
 
+    // --- CLEAN / FREEFORM SVG MODE (Canvas-quality system prompt, flat-vector craft + Character DNA) ---
+    if (body.cleanMode === true) {
+      const cleanViewBox =
+        aspectRatio === '16:9' ? '0 0 800 500' : aspectRatio === '1:1' ? '0 0 600 600' : '0 0 540 960';
+      const characterDna = String(body.characterDna ?? '').trim();
+
+      const cleanSystemPrompt = `You are a master editorial 2D vector illustrator creating warm, polished, lineless flat-vector SVG scenes (similar to modern storybook / Kurzgesagt / high-craft Gemini Canvas art).
+
+VISUAL CRAFT RULES (ALWAYS FOLLOW):
+- Output ONLY raw <svg xmlns="http://www.w3.org/2000/svg" viewBox="${cleanViewBox}">...</svg>. No markdown fences, no commentary, no subtitles or caption boxes. Do NOT use <filter>.
+- LINELESS FLAT VECTOR (CRITICAL — NO BLACK OUTLINES):
+  * NEVER put black or dark outline strokes (stroke="#000", stroke-width="2", etc.) around characters, clothes, skin, furniture, doors, plants, or pets!
+  * Separate every shape cleanly through harmonious color contrast, subtle darker fill shadows, and clean layering — just like professional lineless editorial vector art.
+  * Only use thin strokes sparingly for tiny details like facial features (closed eyes/brows/mouth), rug dashed stitches, or subtle floor plank lines.
+- MUTED, HARMONIOUS EDITORIAL PALETTE (NO NEON OR LEGO COLORS):
+  * Wall & floor: muted deep navy/slate wall (#1b2033 to #252b42) separated cleanly from a warmer dark wood floor (#2e241f to #1f1815) with a crisp horizontal baseboard and subtle plank lines.
+  * Skin tones: soft natural warm peach/beige (#f2c6ad, #e5b299) — NEVER bright yellow.
+  * Clothes & props: desaturated tasteful tones (dusty rose/peach #c9968b, muted denim #2a3a52, terracotta pot #a86545, sage green leaves #4e8c65, warm ginger cat #c98842, dark navy-black hair #1c2130 with a subtle curved highlight).
+  * Reserve <linearGradient> and <radialGradient> strictly for sky, moon halo, warm wall/table lamp glow, and soft translucent light spill trapezoids on the floor.
+- SMOOTH ORGANIC CURVES & NATURAL HUMAN PROPORTIONS:
+  * Build characters and props with smooth cubic/quadratic Bezier curves (<path d="M... Q... C...">) and rounded corners — NEVER stiff boxy rectangles for torsos, arms, or legs.
+  * Every human character must have natural rounded shoulders, tapered sleeves and pants, smooth oval hands/shoes, and a clean head + neck + sculpted hair cap.
+  * Face & head rules:
+    - Back view: show the back of the head covered cleanly by hair with a subtle curved top sheen and small ears on the sides — NO eyes drawn on the back of the head.
+    - Front or 3/4 view: place clean, symmetrical eyes, brows, and mouth clearly inside the lower-middle face oval, well below the hairline bangs (NEVER let hair blobs cover the eyes).
+  * Open doors should show perspective (an angled wooden door leaf with 2 recessed panels and a small round brass knob) revealing the deep night sky, crisp white moon + soft radial glow, and any figure standing in the doorway.
+- GROUNDED COMPOSITION & CONTINUITY:
+  * Organize each object/character in its own <g transform="translate(x,y)"> group.
+  * Ground all standing objects (door frame, potted plant, rug, shoes, pet) firmly on the floor plane with subtle soft ground shadows.
+  * When a Character DNA or Visual Style Reference SVG is provided, preserve the EXACT room layout, wall/floor colors, character outfit/hair/skin hex codes, and lineless soft-curve style across scenes while cleanly redrawing the new pose and action.`;
+
+      const cleanParts: string[] = [
+        styleBible
+          ? `Style & Mood: ${styleBible}`
+          : `Style & Mood: ${artStyle.name} — ${artStyle.mood}`,
+      ];
+      if (characterDna) {
+        cleanParts.push(
+          `CONSISTENT CHARACTER DESIGN (keep face, hair, colors, and outfit identical across scenes):\n${characterDna}`
+        );
+      }
+      if (referenceSvg) {
+        cleanParts.push(
+          `Visual style reference SVG (match its exact palette readability, flat-vector simplicity & proportions):\n${referenceSvg}`
+        );
+      }
+      if (lockedCharacterSvgs && Object.keys(lockedCharacterSvgs).length > 0) {
+        const refChars = Object.entries(lockedCharacterSvgs)
+          .slice(0, 2)
+          .map(([cid, csvg]) => `Character "${cid}" visual reference:\n${normalizeReferenceSvgForPrompt(stripDuplicateDwDefs(csvg), 4500)}`)
+          .join('\n\n');
+        cleanParts.push(
+          `CHARACTER VISUAL REFERENCE (keep this character's face, hair, proportions, and outfit consistent in the new pose):\n${refChars}`
+        );
+      }
+      if (qaFeedback) {
+        cleanParts.push(`MUST FIX IN THIS REVISION:\n${qaFeedback}`);
+      }
+      if (previousSvg) {
+        cleanParts.push(
+          `CURRENT SCENE SVG TO REVISE (keep good layout/colors/details and only fix the requested issues):\n${previousSvg}`
+        );
+      }
+      if (prevSceneSummary) {
+        cleanParts.push(`Previous scene context (for continuity): ${prevSceneSummary}`);
+      }
+      cleanParts.push(`Scene to illustrate:\n- Story narration: ${narration}\n- Visual description: ${visualPrompt}`);
+
+      const cleanPrompt = cleanParts.join('\n\n');
+      const cleanMaxTokens =
+        requestedMaxTokens > 0 ? Math.max(32768, Math.min(65536, requestedMaxTokens)) : 65536;
+
+      const cleanResult = await callUnifiedLlm({
+        protocol,
+        baseUrl,
+        apiKey,
+        bearerToken,
+        googleProjectId,
+        streamResponses: authMode === 'chatgpt-oauth',
+        model,
+        fallbackModels: ['gemini-3.5-flash-lite', 'gemini-2.5-flash'],
+        systemPrompt: cleanSystemPrompt,
+        prompt: cleanPrompt,
+        temperature: 0.72,
+        maxOutputTokens: cleanMaxTokens,
+        thinkingBudget: 24576,
+        timeoutMs: 240_000,
+        abortSignal: req.signal,
+      });
+
+      const cleanSvgMatch = cleanResult.text.match(/<svg[\s\S]*?<\/svg>/i);
+      if (!cleanSvgMatch) {
+        return NextResponse.json(
+          { error: `Model ${cleanResult.modelUsed} không trả về thẻ <svg> hoàn chỉnh.` },
+          { status: 502 }
+        );
+      }
+
+      return NextResponse.json({
+        svg: cleanSvgMatch[0].trim(),
+        animTracks: [],
+        sfxCues: [],
+        ambience: artStyle.isDark ? 'night' : 'none',
+        continuityWarnings: [],
+        modelUsed: cleanResult.modelUsed,
+        cleanMode: true,
+      });
+    }
+
     const prompt = `${artStyle.svgPersona}
 Output EXACTLY TWO blocks in this format (NO markdown fences, NO extra text):
 

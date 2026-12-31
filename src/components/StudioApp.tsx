@@ -1060,6 +1060,7 @@ export default function StudioApp() {
         artStyleId: project.artStyleId || 'ink-noir',
         styleBible: project.styleBible || '',
         referenceSvg: project.referenceSvg,
+        cleanMode: true,
         svgQaEnabled: project.svgQaEnabled,
         svgQaThreshold: project.svgQaThreshold,
         svgQaMaxRetries: project.svgQaMaxRetries,

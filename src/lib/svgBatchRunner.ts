@@ -33,6 +33,7 @@ export interface RunSvgBatchOptions {
   artStyleId?: string;
   styleBible: string;
   referenceSvg?: string;
+  cleanMode?: boolean;
   svgQaEnabled?: boolean;
   svgQaThreshold?: number;
   svgQaMaxRetries?: number;
@@ -102,7 +103,8 @@ async function generateSingleSceneRequest(
   opts: RunSvgBatchOptions,
   workingAssets: ProjectSvgAssets,
   maxOutputTokens: number,
-  qaFeedback?: string
+  qaFeedback?: string,
+  anchorRefSvg?: string
 ): Promise<{
   ok: boolean;
   aborted?: boolean;
@@ -136,7 +138,20 @@ async function generateSingleSceneRequest(
         artStyleId: opts.artStyleId,
         rigMotionMode: opts.rigMotionMode || 'cutout',
         styleBible: opts.styleBible,
-        referenceSvg: opts.referenceSvg || undefined,
+        referenceSvg: anchorRefSvg || opts.referenceSvg || undefined,
+        cleanMode: opts.cleanMode || undefined,
+        characterDna: (() => {
+          const cast = workingAssets.cast || [];
+          if (cast.length === 0) return undefined;
+          const activeIds = new Set(resolved.characterIds);
+          const matched =
+            activeIds.size > 0
+              ? cast.filter((c) => activeIds.has(slugifyEntityId(c.id)))
+              : cast.slice(0, 3);
+          return matched.length > 0
+            ? matched.map((c) => `- ${c.label}: ${c.visualDesc}`).join('\n')
+            : undefined;
+        })(),
         qaFeedback: qaFeedback || undefined,
         storyOutline: buildStoryOutline(opts.allScenes),
         palette: { name: pal.name, bgColor: pal.bgColor, frameColor: pal.frameColor },
@@ -318,6 +333,10 @@ export async function runChunkedSvgGeneration(opts: RunSvgBatchOptions): Promise
   };
 
   // Pre-warm workingAssets from any previously drawn scenes (never overwrites pinned/existing assets)
+  let anchorRefSvg =
+    opts.referenceSvg ||
+    opts.allScenes.find((s) => s.svgCode?.trim())?.svgCode ||
+    undefined;
   for (const existingSc of opts.allScenes) {
     if (!existingSc.svgCode) continue;
     const { next, harvested } = harvestSceneAssets(existingSc, workingAssets);
@@ -346,7 +365,7 @@ export async function runChunkedSvgGeneration(opts: RunSvgBatchOptions): Promise
         opts.continuityMode || 'auto'
       )
     );
-    if (hasLockedLoc || hasLockedChar) {
+    if (opts.cleanMode || hasLockedLoc || hasLockedChar) {
       if (buf.length > 0) {
         chunks.push(buf);
         buf = [];
@@ -415,9 +434,17 @@ export async function runChunkedSvgGeneration(opts: RunSvgBatchOptions): Promise
             attempt > 1 ? ` · thử lại ${attempt} (${lastErr.replace(/\s+/g, ' ').slice(0, 70)})` : ''
           }...`
         );
-        const res = await generateSingleSceneRequest(sc, opts, workingAssets, cfg.maxOutputTokens);
+        const res = await generateSingleSceneRequest(
+          sc,
+          opts,
+          workingAssets,
+          cfg.maxOutputTokens,
+          undefined,
+          anchorRefSvg
+        );
         if (res.aborted || isStopped(opts)) break;
         if (res.ok && res.svg) {
+          if (!anchorRefSvg) anchorRefSvg = res.svg;
           const finalRes = await runQaGateForScene(sc, {
             svg: res.svg,
             animTracks: res.animTracks,
