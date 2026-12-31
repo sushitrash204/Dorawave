@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { callUnifiedLlm } from '@/lib/llmProvider';
-import { ensureMangaSharedDefs } from '@/lib/mangaTextures';
+import { ensureMangaSharedDefs, stripDuplicateDwDefs } from '@/lib/mangaTextures';
+import { normalizeReferenceSvgForPrompt } from '@/lib/svgRaster';
 import { resolveLlmProvider } from '@/lib/resolveProvider';
 import {
   applyLockedCharacterRigs,
@@ -10,7 +11,7 @@ import {
   validateSvgContinuity,
   type SmartContinuityContext,
 } from '@/lib/svgContinuity';
-import type { ProjectSvgAssets, SceneItem } from '@/types/project';
+import { getArtStylePreset, type ArtStylePreset, type ProjectSvgAssets, type SceneItem } from '@/types/project';
 
 interface BatchSceneInput {
   id: string;
@@ -142,40 +143,38 @@ function parseBatchPayloads(rawText: string, requestedScenes: BatchSceneInput[])
 
 function buildCoreSvgContract(
   viewBox: string,
-  palette?: { bgColor?: string; frameColor?: string; name?: string }
+  artStyle: ArtStylePreset,
+  palette?: { bgColor?: string; frameColor?: string; name?: string },
+  rigMotionMode: 'cutout' | 'articulated' = 'cutout'
 ): string {
-  const bg = palette?.bgColor || '#0b0c0e';
-  const rim = palette?.frameColor || '#eae3d2';
+  const bg = palette?.bgColor || (artStyle.isDark ? '#0b0c0e' : '#fffdf5');
+  const rim = palette?.frameColor || (artStyle.isDark ? '#eae3d2' : '#1f2937');
+  const baseLabel = artStyle.isDark ? 'Deep shadow/ink base' : 'Primary bright canvas/background';
+  const accentLabel = artStyle.isDark ? 'Highlight / rim-light' : 'Linework / contrast ink';
   return `SVG & 4-TIER MOTION COMIC RIGGING CONTRACT (STRICT VISUAL CONSISTENCY):
 - Every <svg> MUST start with <svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}"> and end with </svg>.
-- UNIFIED ART DIRECTION: Same master Dark Manga / Film-Noir artist, crisp ink stroke weight (2-3px), strong silhouettes and dramatic lighting across EVERY scene.
-- SHARED PRE-LOADED MANGA TEXTURES (ALREADY INJECTED — USE THEM DIRECTLY without redefining!):
-  * url(#dw-hatch) — diagonal ink hatching for shadows & coats
-  * url(#dw-cross) — dense cross-hatching for deep noir walls & corners
-  * url(#dw-halftone) — manga screentone dots for midtones & skies
-  * url(#dw-brick) — dark brick wall texture
-  * url(#dw-wood) — dark wood grain for tables, doors & floors
-  * url(#dw-red-cone), url(#dw-warm-cone), url(#dw-cold-glow) — volumetric radial light cones/glows
+- UNIFIED ART DIRECTION: ${artStyle.svgArtDirection}
+${artStyle.svgTextureHint}
 - LOCKED COLOR PALETTE${palette?.name ? ` (${palette.name})` : ''}:
-  * Deep shadow/ink base: ${bg}, #060709, #12141a
-  * Highlight / rim-light: ${rim}, #f4f1ea
-  * Spot accent: use ONLY the scene's accent color (NO random neon purple/green outside palette).
+  * ${baseLabel}: ${bg}
+  * ${accentLabel}: ${rim}
+  * Spot accent: use the scene's accent color as a cohesive highlight (avoid jarring random neon colors outside the chosen style/palette).
 - CHARACTER IDENTITY LOCK: Treat the protagonist description in the Global Story Style Bible as a model sheet. Repeat the same hair silhouette, face/profile, outfit layers, body proportions, signature prop, and accent details in every scene; do not redesign them between shots. If no details were supplied, infer one simple distinctive design from the story and repeat it consistently.
-- CHARACTER READABILITY (PRIORITY OVER DECORATION): When a person is the scene's focal subject, make them unmistakably readable: occupy about 35–60% of frame height for medium/full-body compositions (or use a deliberate close-up), keep head/torso/arms separated from background shapes, and show a clear pose plus recognizable outfit/prop. Never use a tiny generic black blob as the protagonist.
-- STYLE BIBLE OVERRIDES DEFAULT HUMAN FORM: Always obey the Global Story Style Bible first! If the Style Bible requests crisp dark silhouettes / Film-Noir / Limbo / "no eyes, nose, mouth", NEVER draw eyes, eyebrows, nose, mouth, or wireframe face lines — even if a scene prompt mentions "squinting", "looking", or "expression". Convey emotion purely through head tilt, shoulder posture, raised collar, hands, and crisp rim-light edges (${rim}). Otherwise, use clean manga anatomy with crisp 2-3px ink edges and subtle rim-light (${rim}).
+- CHARACTER READABILITY (PRIORITY OVER DECORATION): When a person is the scene's focal subject, make them unmistakably readable: occupy about 35–60% of frame height for medium/full-body compositions (or use a deliberate close-up), keep head/torso/arms separated from background shapes, and show a clear pose plus recognizable outfit/prop. Never use a tiny generic blob as the protagonist.
+- STYLE BIBLE OVERRIDES DEFAULT HUMAN FORM: Always obey the Global Story Style Bible first! If the Style Bible requests crisp dark silhouettes / Film-Noir / Limbo / "no eyes, nose, mouth", NEVER draw eyes, eyebrows, nose, mouth, or wireframe face lines — even if a scene prompt mentions "squinting", "looking", or "expression". Convey emotion purely through head tilt, shoulder posture, raised collar, hands, and crisp rim-light edges (${rim}). ${artStyle.svgFaceHint}
 - NO REDECLARED DEFS & NO BAKED SUBTITLES:
   * NEVER redefine any id starting with "dw-" inside <defs> (dw-hatch, dw-cross, dw-halftone, dw-brick, dw-wood, dw-red-cone, dw-warm-cone, dw-cold-glow are already pre-loaded!).
   * NEVER draw subtitles, narration text, fake chapter headers, or bordered caption boxes (<text>, "CHAPTER ...", subtitle bars) anywhere inside the SVG — Dorawave renders live subtitles separately! (Only tiny in-world diegetic signage like "BATH" or a clock "21:00" is allowed.)
 - ENVIRONMENT IDENTITY LOCK: Treat locations described in the Global Story Style Bible and Full Story Arc as reusable location model sheets. When a scene returns to a place, preserve its architecture, floor/wall materials, window/door placement, major furniture, signage, and distinctive props. Do not randomly redesign a recurring location. For a new location, establish 2–4 memorable visual anchors and carry them consistently into later scenes there.
-- ENVIRONMENT READABILITY (EQUAL PRIORITY): Draw a complete, legible setting—not an empty gradient or vague dark wall. Give each scene a clear foreground, midground, and background; show recognizable architectural geometry and a few story-relevant objects with clean silhouettes, controlled linework, and intentional detail. Keep the focal character/prop clearly separated from the environment; background detail must support the story and never bury the subject.
+- ENVIRONMENT READABILITY (EQUAL PRIORITY): Draw a complete, legible setting—not an empty gradient or vague blank wall. Give each scene a clear foreground, midground, and background; show recognizable architectural geometry and a few story-relevant objects with clean silhouettes, controlled linework, and intentional detail. Keep the focal character/prop clearly separated from the environment; background detail must support the story and never bury the subject.
 - SCENE-TO-SCENE CONTINUITY: Vary camera angle, framing, weather, and lighting only when the scene calls for it; preserve the underlying location identity. Use establishing views when introducing a location, then closer compositions that retain at least one recognizable spatial anchor.
-- NEVER use <filter> or feGaussianBlur (use radialGradient / dw-*-cone for glows). Keep bottom 24% dark (${bg}) for subtitles.
+- NEVER use <filter> or feGaussianBlur (use radialGradient / linearGradient for glows). ${artStyle.svgBottomZoneHint}
 - REQUIRED 4-TIER PARALLAX LAYERS right after <defs>:
   <g id="bg"> (0.30x — sky, walls, windows, distant silhouettes)
   <g id="mid"> (0.65x — doorway, tables, props, machinery, cabinets)
   <g id="subject"> (1.00x — hero character / focal subject rigged in parent-child <g> tree)
   <g id="light"> (1.00x — light cones, glows, beams, reflections)
-  <g id="fg"> (1.45x — dark blurred/framed foreground edge silhouettes for 3D depth)
+  <g id="fg"> (1.45x — foreground framing edge silhouettes for 3D depth)
 - SUBJECT LAYER: Place each visible character under <g id="subject"> using unique prefixed IDs: <g id="char-<id>-root" data-pivot="px,py"> with children char-<id>-head, char-<id>-torso, char-<id>-arm-l, char-<id>-arm-r, char-<id>-prop (or #char-root when only one unnamed protagonist exists). Character must remain the visual focal point; keep important features out of the subtitle-safe bottom 24% whenever possible.
 - PARENT-CHILD PIVOT RIGGING (ANTI-GAP RULE):
   * Wrap moving parts in nested <g id="unique-id" data-pivot="px,py"> with exact joint coordinates in viewBox space!
@@ -184,7 +183,11 @@ function buildCoreSvgContract(
 
 ANIMTRACKS CONTRACT (inside <TIMELINE_JSON>):
 - ambience: "none" | "rain" | "darkroom" | "night"
-- EVERY animTracks[].target MUST match an exact id attribute present inside your <svg> output (no invented or stale IDs!).
+- EVERY animTracks[].target MUST match an exact id attribute present inside your <svg> output (no invented or stale IDs!).${
+  rigMotionMode === 'cutout'
+    ? `\n- CUT-OUT SAFETY MODE (ACTIVE): DO NOT generate animTracks rotating or translating character limbs/head/arms/legs (no char-*-head, char-*-arm-*, char-*-leg-* tracks — prevents torn joints & wrong flips!). Animate #light, #fg, doors, clocks, phones, fog, and optionally gentle breathing scale [0.985, 1.015] or tiny rot [-2, 2] on char-<id>-root.`
+    : `\n- ARTICULATED LIMITS: keep head rot within [-12, 12], torso/root rot within [-6, 6], arm/leg rot within [-28, 28]. NEVER use negative scale values.`
+}
 - animTracks[]: { target (exact id without #), mode ("tween"|"oscillate"|"flicker"|"vibrate"), fromT (0..1), toT (0..1), rot [a,b], tx [a,b], ty [a,b], scale [a,b], opacity [a,b], speed, phase }
   NOTE: For "oscillate", [a,b] are exact min and max values (e.g. rot: [-4, 4], scale: [0.98, 1.02], tx: [-8, 8]).
 - sfxCues[]: { atT (0..1), type ("bass"|"knock"|"bell"|"buzz"), shake (true/false) } — time dramatic cues to exact narrative beats!`;
@@ -206,16 +209,37 @@ export async function POST(req: NextRequest) {
     }
 
     const model = String(body.model ?? 'gemini-3.5-flash-lite').replace(/^models\//, '').trim() || 'gemini-3.5-flash-lite';
+    const rigMotionMode: 'cutout' | 'articulated' =
+      body.rigMotionMode === 'articulated' ? 'articulated' : 'cutout';
+    const artStyle = getArtStylePreset(typeof body.artStyleId === 'string' ? body.artStyleId : undefined);
     const styleBible = String(body.styleBible ?? '').trim();
+    const aspectRatio = body.aspectRatio === '16:9' ? '16:9' : body.aspectRatio === '1:1' ? '1:1' : '9:16';
+    const viewBox =
+      aspectRatio === '16:9' ? '0 0 1920 1080' : aspectRatio === '1:1' ? '0 0 1080 1080' : '0 0 1080 1920';
+    const rawRefSvg = typeof body.referenceSvg === 'string' ? body.referenceSvg.trim() : '';
+    const refSvgMaxChars = protocol === 'opencode-cli' ? 6000 : 20000;
+    const referenceSvg = rawRefSvg ? normalizeReferenceSvgForPrompt(stripDuplicateDwDefs(rawRefSvg), refSvgMaxChars) : '';
+    const referenceStyleBlock = referenceSvg
+      ? `REFERENCE STYLE SVG FORMAT (HIGHEST-PRIORITY VISUAL STYLE AUTHORITY — if any generic art-style preset or palette note above conflicts with the mood, background darkness/lightness, stroke style, or shading of this sample, FOLLOW THIS SAMPLE SVG! Reproduce its exact linework, color lightness/palette mood, shading, glow/gradient aesthetic, and character proportions, while adapting the composition cleanly to target viewBox="${viewBox}" and drawing NEW content for each scene — do NOT copy literal unrelated text/objects from the sample. If the sample uses <filter>, approximate soft glows/shadows using radialGradient or layered low-opacity shapes):\n${referenceSvg}\n\n`
+      : '';
+    const qaFeedback = String(body.qaFeedback ?? '').trim();
+    const rawPreviousSvg = typeof body.previousSvg === 'string' ? body.previousSvg.trim() : '';
+    const prevSvgMaxChars = protocol === 'opencode-cli' ? 8000 : 20000;
+    const previousSvg = rawPreviousSvg
+      ? normalizeReferenceSvgForPrompt(stripDuplicateDwDefs(rawPreviousSvg), prevSvgMaxChars)
+      : '';
+    const qaFeedbackBlock = qaFeedback
+      ? `QA CORRECTION FEEDBACK (MUST FIX ${previousSvg ? 'WHILE REVISING THE CURRENT SCENE SVG BELOW' : 'IN THIS FRESH REDRAW'} — keep anchored on the ${referenceSvg ? 'REFERENCE STYLE SVG FORMAT' : 'requested Art Style'}, do NOT ignore):\n${qaFeedback}\n\n`
+      : '';
+    const previousSvgBlock = previousSvg
+      ? `CURRENT SCENE SVG TO REVISE (BASELINE REFERENCE — KEEP the existing layout, camera framing, character placement, colors, and details that already look good. ONLY modify/fix the specific defects requested in QA CORRECTION FEEDBACK while maintaining full compatibility with viewBox="${viewBox}", layer IDs, and any locked rigs):\n${previousSvg}\n\n`
+      : '';
     const storyOutline = String(body.storyOutline ?? '').trim();
     const prevSceneSummary = String(body.prevSceneSummary ?? '').trim();
     const paletteInfo =
       body.palette && typeof body.palette === 'object'
         ? (body.palette as { bgColor?: string; frameColor?: string; name?: string })
         : undefined;
-    const aspectRatio = body.aspectRatio === '16:9' ? '16:9' : body.aspectRatio === '1:1' ? '1:1' : '9:16';
-    const viewBox =
-      aspectRatio === '16:9' ? '0 0 1920 1080' : aspectRatio === '1:1' ? '0 0 1080 1080' : '0 0 1080 1920';
     const requestedMaxTokens = Number(body.maxOutputTokens) || 0;
     const incomingContinuity =
       body.continuityContext && typeof body.continuityContext === 'object'
@@ -300,7 +324,7 @@ export async function POST(req: NextRequest) {
         )
         .join('\n\n');
 
-      const prompt = `You are a master Dark-Manga Motion Comic Director & Technical SVG Rigging Artist.
+      const prompt = `${artStyle.svgPersona}
 Illustrate and rig ALL ${scenes.length} consecutive scenes below in ONE response while keeping character silhouettes, proportions, wardrobe, lighting mood, and visual continuity consistent across the entire batch!
 
 OUTPUT FORMAT (STRICT — NO markdown fences, NO extra prose outside the tags):
@@ -312,7 +336,7 @@ Repeat the exact <SCENE_RESULT> wrapper once for EACH scene using its exact id:
 </svg>
 <TIMELINE_JSON>
 {
-  "ambience": "rain",
+  "ambience": "${artStyle.isDark ? 'rain' : 'none'}",
   "animTracks": [ ...4 to 7 pivot-rigged animation tracks... ],
   "sfxCues": [ { "atT": 0.45, "type": "bass", "shake": true } ]
 }
@@ -321,9 +345,9 @@ Repeat the exact <SCENE_RESULT> wrapper once for EACH scene using its exact id:
 
 IMPORTANT: Output ALL ${scenes.length} <SCENE_RESULT> blocks in full detail — do NOT skip or abbreviate later scenes!
 
-${buildCoreSvgContract(viewBox, paletteInfo)}
+${buildCoreSvgContract(viewBox, artStyle, paletteInfo, rigMotionMode)}
 
-${styleBible ? `Global Story Style Bible:\n${styleBible}\n` : ''}${batchContinuity?.promptBlock ? `${batchContinuity.promptBlock}\n\n` : ''}${storyOutline ? `Full Story Arc (keep character design, rooms, props & mood consistent across all scenes):\n${storyOutline}\n` : ''}${prevSceneSummary ? `Continuity Before This Batch:\n${prevSceneSummary}\n` : ''}
+${styleBible ? `Global Story Style Bible:\n${styleBible}\n` : ''}${referenceStyleBlock}${batchContinuity?.promptBlock ? `${batchContinuity.promptBlock}\n\n` : ''}${storyOutline ? `Full Story Arc (keep character design, rooms, props & mood consistent across all scenes):\n${storyOutline}\n` : ''}${prevSceneSummary ? `Continuity Before This Batch:\n${prevSceneSummary}\n` : ''}
 SCENES TO DIRECT & ILLUSTRATE (${scenes.length} scenes):
 
 ${scenesPromptBlock}`;
@@ -483,7 +507,7 @@ ${scenesPromptBlock}`;
           })
         : null;
 
-    const prompt = `You are a master Dark-Manga Motion Comic Director & Technical SVG Rigging Artist.
+    const prompt = `${artStyle.svgPersona}
 Output EXACTLY TWO blocks in this format (NO markdown fences, NO extra text):
 
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}">
@@ -491,16 +515,16 @@ Output EXACTLY TWO blocks in this format (NO markdown fences, NO extra text):
 </svg>
 <TIMELINE_JSON>
 {
-  "ambience": "rain",
+  "ambience": "${artStyle.isDark ? 'rain' : 'none'}",
   "animTracks": [ ...4 to 7 pivot-rigged animation tracks... ],
   "sfxCues": [ { "atT": 0.45, "type": "bass", "shake": true } ]
 }
 </TIMELINE_JSON>
 
-${buildCoreSvgContract(viewBox, paletteInfo)}
+${buildCoreSvgContract(viewBox, artStyle, paletteInfo, rigMotionMode)}
 - Use spot accent color ${accentColor}.
 
-${styleBible ? `Global Story Style Bible:\n${styleBible}\n` : ''}${lockedLocationSvg ? `HARD LOCATION LOCK ACTIVE: Output empty placeholder <g id="bg"/> and <g id="mid"/> — Dorawave will merge the exact canonical #bg and #mid layers verbatim! Put ALL illustration detail into #subject, #light, #fg and animTracks (aligned to the reference scene's floor/door/clock coordinates).\n` : ''}${lockedCharIds.length > 0 ? `HARD CHARACTER LOCK ACTIVE for [${lockedCharIds.join(', ')}]: DO NOT redraw these characters' body/head/coat/face! Inside <g id="subject">, output ONLY an empty placeholder <g id="char-<id>-root" transform="translate(tx,ty) scale(s)"/> positioned/scaled for this scene (use negative scaleX only if mirroring). Dorawave will merge the EXACT canonical character rig verbatim — still output animTracks targeting its existing child IDs!\n` : ''}${singleContinuity?.promptBlock ? `${singleContinuity.promptBlock}\n\n` : ''}${storyOutline ? `Full Story Arc (keep character design, rooms, props & mood consistent across all scenes):\n${storyOutline}\n` : ''}${prevSceneSummary ? `Previous Scene Continuity:\n${prevSceneSummary}\n` : ''}
+${styleBible ? `Global Story Style Bible:\n${styleBible}\n` : ''}${referenceStyleBlock}${qaFeedbackBlock}${previousSvgBlock}${lockedLocationSvg ? `HARD LOCATION LOCK ACTIVE: Output empty placeholder <g id="bg"/> and <g id="mid"/> — Dorawave will merge the exact canonical #bg and #mid layers verbatim! Put ALL illustration detail into #subject, #light, #fg and animTracks (aligned to the reference scene's floor/door/clock coordinates).\n` : ''}${lockedCharIds.length > 0 ? `HARD CHARACTER LOCK ACTIVE for [${lockedCharIds.join(', ')}]: DO NOT redraw these characters' body/head/coat/face! Inside <g id="subject">, output ONLY an empty placeholder <g id="char-<id>-root" transform="translate(tx,ty) scale(s)"/> positioned and scaled for this scene. ONLY use POSITIVE uniform scale(s) — NEVER use negative scaleX or scaleY (Dorawave handles left/right mirroring automatically!). Dorawave will merge the EXACT canonical character rig verbatim.\n` : ''}${singleContinuity?.promptBlock ? `${singleContinuity.promptBlock}\n\n` : ''}${storyOutline ? `Full Story Arc (keep character design, rooms, props & mood consistent across all scenes):\n${storyOutline}\n` : ''}${prevSceneSummary ? `Previous Scene Continuity:\n${prevSceneSummary}\n` : ''}
 Scene to direct & illustrate:
 - Title: ${title}${
       Array.isArray(singleCharacterIds)

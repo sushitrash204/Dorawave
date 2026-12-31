@@ -14,6 +14,48 @@ import { evaluateRiggedSvg } from '@/lib/svgAnimator';
 import { ensureMangaDefsOnElement } from '@/lib/mangaTextures';
 import { SfxEngine } from '@/lib/sfxAudio';
 
+function fastHashSvg(str: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
+
+function buildCharMotionModes(project: StoryProject) {
+  const chars = project.svgAssets?.characters;
+  if (!chars) return undefined;
+  const out: Record<string, 'cutout' | 'articulated'> = {};
+  for (const [k, v] of Object.entries(chars)) {
+    if (v?.motionMode) out[k] = v.motionMode;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+async function inlineSvgExternalImages(svgEl: SVGSVGElement): Promise<void> {
+  const imgs = Array.from(svgEl.querySelectorAll('image'));
+  for (const imgEl of imgs) {
+    const href = imgEl.getAttribute('href') || imgEl.getAttribute('xlink:href') || '';
+    if (!href || href.startsWith('data:')) continue;
+    try {
+      const resp = await fetch(href);
+      if (!resp.ok) continue;
+      const blob = await resp.blob();
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('read failed'));
+        reader.readAsDataURL(blob);
+      });
+      if (dataUrl.startsWith('data:')) {
+        imgEl.setAttribute('href', dataUrl);
+        imgEl.removeAttribute('xlink:href');
+      }
+    } catch {}
+  }
+}
+
 let cachedGrainTile: HTMLCanvasElement | null = null;
 function getGrainTile(): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null;
@@ -356,12 +398,21 @@ function drawOverlayHud(
     ctx.restore();
   }
 
-  // Vignette for readable subtitles
+  // Vignette for readable subtitles (lighter wash for bright palettes so comic art stays crisp)
+  const hexClean = (palette.bgColor || '#0b0c0e').replace('#', '');
+  const bgLum =
+    hexClean.length === 6
+      ? (0.299 * parseInt(hexClean.slice(0, 2), 16) +
+          0.587 * parseInt(hexClean.slice(2, 4), 16) +
+          0.114 * parseInt(hexClean.slice(4, 6), 16)) /
+        255
+      : 0.05;
+  const isLightPalette = bgLum > 0.55;
   const vig = ctx.createLinearGradient(0, 0, 0, height);
-  vig.addColorStop(0, hexToRgba(palette.bgColor, 0.42));
-  vig.addColorStop(0.28, hexToRgba(palette.bgColor, 0.03));
-  vig.addColorStop(0.65, hexToRgba(palette.bgColor, 0.25));
-  vig.addColorStop(1, hexToRgba(palette.bgColor, 0.9));
+  vig.addColorStop(0, hexToRgba(palette.bgColor, isLightPalette ? 0.14 : 0.42));
+  vig.addColorStop(0.28, hexToRgba(palette.bgColor, isLightPalette ? 0.0 : 0.03));
+  vig.addColorStop(0.65, hexToRgba(palette.bgColor, isLightPalette ? 0.06 : 0.25));
+  vig.addColorStop(1, hexToRgba(palette.bgColor, isLightPalette ? 0.42 : 0.9));
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, width, height);
 
@@ -379,13 +430,13 @@ function drawOverlayHud(
     }
   }
 
-  // Crisp double-ink manga frame (matching reference True Dark Manga Ink-Noir style)
+  // Crisp double-ink frame (uses palette ink on bright comic styles, classic ink black on dark styles)
   const outer = Math.round(Math.min(width, height) * 0.011);
   const pad = outer + 4;
-  ctx.strokeStyle = '#060709';
+  ctx.strokeStyle = isLightPalette ? hexToRgba(palette.frameColor, 0.92) : '#060709';
   ctx.lineWidth = outer * 2;
   ctx.strokeRect(0, 0, width, height);
-  ctx.strokeStyle = hexToRgba(palette.frameColor, 0.72);
+  ctx.strokeStyle = isLightPalette ? hexToRgba(palette.bgColor, 0.9) : hexToRgba(palette.frameColor, 0.72);
   ctx.lineWidth = 2.5;
   ctx.strokeRect(outer, outer, width - outer * 2, height - outer * 2);
 
@@ -577,8 +628,18 @@ const CanvasPreview = forwardRef<CanvasPreviewHandle, CanvasPreviewProps>(
     const cancelExportRef = useRef(false);
     const playAnchorWallRef = useRef<number>(0);
     const playAnchorTimeRef = useRef<number>(0);
+    const lastTimeEmitRef = useRef<number>(0);
+    const onTimeUpdateRef = useRef(onTimeUpdate);
+    const onEndedRef = useRef(onEnded);
     const playbackRateRef = useRef<number>(playbackRate);
     const [isExporting, setIsExporting] = useState(false);
+
+    useEffect(() => {
+      onTimeUpdateRef.current = onTimeUpdate;
+    }, [onTimeUpdate]);
+    useEffect(() => {
+      onEndedRef.current = onEnded;
+    }, [onEnded]);
 
     const dims = ASPECT_DIMENSIONS[project.aspectRatio];
     const activePalette = getVideoColorPalette(project.colorPaletteId);
@@ -636,7 +697,7 @@ const CanvasPreview = forwardRef<CanvasPreviewHandle, CanvasPreviewProps>(
 
       // Mount / animate live SVG DOM if scene has svgCode
       if (scene.svgCode && scene.svgCode.trim()) {
-        const key = `${scene.id}:${scene.svgCode.length}:${scene.svgCode.slice(0, 64)}`;
+        const key = `${scene.id}:${scene.svgCode.length}:${fastHashSvg(scene.svgCode)}`;
         if (mountedSvgKeyRef.current !== key) {
           host.innerHTML = scene.svgCode;
           const svgEl = host.querySelector('svg');
@@ -651,7 +712,10 @@ const CanvasPreview = forwardRef<CanvasPreviewHandle, CanvasPreviewProps>(
         const svgEl = host.querySelector('svg');
         if (svgEl) {
           ensureMangaDefsOnElement(svgEl);
-          const { shakeX, shakeY } = evaluateRiggedSvg(svgEl, scene, localT, progress);
+          const { shakeX, shakeY } = evaluateRiggedSvg(svgEl, scene, localT, progress, {
+            rigMotionMode: project.rigMotionMode || 'cutout',
+            characterMotionModes: buildCharMotionModes(project),
+          });
           host.style.transform =
             shakeX !== 0 || shakeY !== 0
               ? `translate(${shakeX.toFixed(1)}px, ${shakeY.toFixed(1)}px)`
@@ -761,12 +825,12 @@ const CanvasPreview = forwardRef<CanvasPreviewHandle, CanvasPreviewProps>(
         const nextTime =
           playAnchorTimeRef.current + ((now - playAnchorWallRef.current) / 1000) * playbackRateRef.current;
         if (nextTime >= totalDur) {
-          onTimeUpdate(totalDur);
+          onTimeUpdateRef.current(totalDur);
           voiceAudioRef.current?.pause();
           bgmAudioRef.current?.pause();
           sfxRef.current?.stopAmbience();
           activeSceneIdRef.current = null;
-          onEnded();
+          onEndedRef.current();
           return;
         }
 
@@ -810,7 +874,10 @@ const CanvasPreview = forwardRef<CanvasPreviewHandle, CanvasPreviewProps>(
         }
 
         renderLiveAt(nextTime);
-        onTimeUpdate(nextTime);
+        if (now - lastTimeEmitRef.current >= 60) {
+          lastTimeEmitRef.current = now;
+          onTimeUpdateRef.current(nextTime);
+        }
         rafId = requestAnimationFrame(tick);
       };
 
@@ -900,7 +967,7 @@ const CanvasPreview = forwardRef<CanvasPreviewHandle, CanvasPreviewProps>(
         const ctx = exportCanvas.getContext('2d');
         if (!ctx) throw new Error('Không khởi tạo được Canvas xuất video.');
 
-        // Pre-parse SVG DOM elements for export
+        // Pre-parse SVG DOM elements for export & inline external /api/upload-asset sprites so canvas never renders blank!
         const parser = new DOMParser();
         const parsedSvgs = new Map<string, SVGSVGElement>();
         for (const t of timings) {
@@ -909,6 +976,7 @@ const CanvasPreview = forwardRef<CanvasPreviewHandle, CanvasPreviewProps>(
             const svgEl = doc.querySelector('svg');
             if (svgEl) {
               ensureMangaDefsOnElement(svgEl);
+              await inlineSvgExternalImages(svgEl);
               parsedSvgs.set(t.scene.id, svgEl);
             }
           }
@@ -1045,7 +1113,10 @@ const CanvasPreview = forwardRef<CanvasPreviewHandle, CanvasPreviewProps>(
 
           const svgEl = parsedSvgs.get(scene.id);
           if (svgEl) {
-            const { shakeX, shakeY } = evaluateRiggedSvg(svgEl, scene, localT, progress);
+            const { shakeX, shakeY } = evaluateRiggedSvg(svgEl, scene, localT, progress, {
+              rigMotionMode: project.rigMotionMode || 'cutout',
+              characterMotionModes: buildCharMotionModes(project),
+            });
             try {
               const svgImg = await decodeSvgToImage(svgEl, width, height, serializer);
               ctx.drawImage(svgImg, shakeX, shakeY, width, height);

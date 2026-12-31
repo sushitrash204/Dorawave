@@ -1,4 +1,6 @@
 import type {
+  CharacterRigView,
+  ContinuityLockMode,
   EntityDefinition,
   KeyframeAnimTrack,
   MotionStyleSignature,
@@ -7,6 +9,7 @@ import type {
   SceneItem,
   SvgAssetSnippet,
 } from '@/types/project';
+import { detectPuppetDirective, isRemotePhoneCaller, renderPuppetSvg } from '@/lib/puppetEngine';
 
 export const DEFAULT_PROMPT_CHAR_BUDGET = 0; // 0 = full untrimmed SVG snippets (comments/defs/whitespace cleaned only)
 export const OPENCODE_PROMPT_CHAR_BUDGET = 4200;
@@ -158,17 +161,323 @@ export function replaceSvgGroupById(
  * Verbatim Hard-Reuse merger: replaces `#bg` and `#mid` in `generatedSvg` with the exact
  * canonical `<g id="bg">` and `<g id="mid">` extracted from `canonicalLocationSvg`.
  */
+export function isCleanStandaloneLocationSvg(svg: string | undefined): boolean {
+  if (!svg || !svg.trim()) return false;
+  if (/<filter\b|feGaussianBlur/i.test(svg)) return false;
+  return Boolean(extractSvgGroupById(svg, 'bg') || extractSvgGroupById(svg, 'mid'));
+}
+
 export function applyLockedLocationLayers(
   generatedSvg: string,
   canonicalLocationSvg: string
 ): string {
   if (!generatedSvg || !canonicalLocationSvg) return generatedSvg;
   let out = generatedSvg;
-  const bgGroup = extractSvgGroupById(canonicalLocationSvg, 'bg');
-  const midGroup = extractSvgGroupById(canonicalLocationSvg, 'mid');
+  let src = canonicalLocationSvg;
+
+  // If the location plate is a standalone <svg>, namespace its <defs> (loc-*) and inject them cleanly
+  if (/<svg\b/i.test(src)) {
+    const defsMatch = src.match(/<defs\b[^>]*>([\s\S]*?)<\/defs>/i);
+    let defsMarkup = defsMatch ? defsMatch[1].trim() : '';
+    defsMarkup = defsMarkup.replace(
+      /<(pattern|radialGradient|linearGradient)\b[^>]*\bid\s*=\s*["']dw-[^"']+["'][^>]*>(?:[\s\S]*?<\/\1>|\s*)/gi,
+      ''
+    );
+    const defIds = Array.from(
+      new Set(
+        Array.from(defsMarkup.matchAll(/\bid\s*=\s*["']([^"']+)["']/gi))
+          .map((m) => m[1].trim())
+          .filter((d) => Boolean(d) && !d.startsWith('dw-'))
+      )
+    );
+    for (const oldDefId of defIds) {
+      const newDefId = `loc-${oldDefId}`;
+      const escaped = oldDefId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      defsMarkup = defsMarkup
+        .replace(new RegExp(`\\bid\\s*=\\s*(["'])${escaped}\\1`, 'g'), `id="${newDefId}"`)
+        .replace(new RegExp(`(href\\s*=\\s*["'])#${escaped}(["'])`, 'g'), `$1#${newDefId}$2`);
+      src = src.replace(new RegExp(`url\\(#${escaped}\\)`, 'g'), `url(#${newDefId})`);
+    }
+    if (defsMarkup) out = injectDefsIntoSvg(out, defsMarkup);
+  }
+
+  const bgGroup = extractSvgGroupById(src, 'bg');
+  const midGroup = extractSvgGroupById(src, 'mid');
   if (bgGroup) out = replaceSvgGroupById(out, 'bg', bgGroup);
   if (midGroup) out = replaceSvgGroupById(out, 'mid', midGroup);
   return out;
+}
+
+/**
+ * Returns true if `svg` contains a clean standalone articulated character rig
+ * `<g id="char-<entityId>-root">` safe for verbatim hard-merging into scenes
+ * (no full-canvas background rect, no <filter>).
+ */
+export function isCleanStandaloneRigSvg(svg: string | undefined, entityId: string): boolean {
+  if (!svg || !svg.trim()) return false;
+  const id = slugifyEntityId(entityId);
+  if (!extractSvgGroupById(svg, `char-${id}-root`)) return false;
+  if (/<filter\b|feGaussianBlur/i.test(svg)) return false;
+  if (/<rect\b[^>]*width\s*=\s*["'](?:600|100%)["'][^>]*height\s*=\s*["'](?:900|100%)["']/i.test(svg)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Builds a clean standalone 600×900 SVG wrapper for an uploaded transparent PNG/WebP sprite
+ * so it integrates seamlessly with Hard Character Lock, left/right mirroring, parallax, and Cut-Out breathing.
+ */
+export function buildSpriteCharacterSvg(
+  entityId: string,
+  spriteUrl: string,
+  mirror = false
+): string {
+  const id = slugifyEntityId(entityId);
+  const flipAttr = mirror ? ' transform="translate(600,0) scale(-1,1)"' : '';
+  const safeHref = spriteUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 900"><g id="char-${id}-root" data-pivot="300,840"><g id="char-${id}-flip"${flipAttr}><image href="${safeHref}" x="24" y="88" width="552" height="752" preserveAspectRatio="xMidYMax meet"/></g></g></svg>`;
+}
+
+/**
+ * Extracts `<defs>` markup and balanced `<g id="char-<id>-root">` from either a
+ * standalone `<svg>` character rig or a raw `<g>` snippet, namespacing every
+ * non-`dw-*` def ID (`rig-<id>-<oldId>`) so multiple rigs & scene gradients never collide.
+ */
+function extractStandaloneRigParts(
+  canonicalInput: string,
+  entityId: string
+): { defsMarkup: string; groupMarkup: string; isStandalone: boolean } {
+  const id = slugifyEntityId(entityId);
+  const rootId = `char-${id}-root`;
+  const isStandalone = /<svg\b/i.test(canonicalInput);
+  if (!isStandalone) {
+    return { defsMarkup: '', groupMarkup: canonicalInput.trim(), isStandalone: false };
+  }
+
+  const groupRaw = extractSvgGroupById(canonicalInput, rootId);
+  if (!groupRaw) {
+    return { defsMarkup: '', groupMarkup: canonicalInput.trim(), isStandalone: true };
+  }
+
+  const defsMatch = canonicalInput.match(/<defs\b[^>]*>([\s\S]*?)<\/defs>/i);
+  let defsMarkup = defsMatch ? defsMatch[1].trim() : '';
+  let groupMarkup = groupRaw.trim();
+
+  // Strip any stray dw-* defs inside the rig (shared canonically by Dorawave)
+  defsMarkup = defsMarkup.replace(
+    /<(pattern|radialGradient|linearGradient)\b[^>]*\bid\s*=\s*["']dw-[^"']+["'][^>]*>(?:[\s\S]*?<\/\1>|\s*)/gi,
+    ''
+  );
+
+  // Collect all custom def IDs and namespace them uniquely for this character
+  const defIds = Array.from(defsMarkup.matchAll(/\bid\s*=\s*["']([^"']+)["']/gi))
+    .map((m) => m[1].trim())
+    .filter((d) => Boolean(d) && !d.startsWith('dw-'));
+  const uniqueDefIds = Array.from(new Set(defIds));
+
+  for (const oldDefId of uniqueDefIds) {
+    const newDefId = `rig-${id}-${oldDefId}`;
+    const escaped = oldDefId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const idAttrRe = new RegExp(`\\bid\\s*=\\s*(["'])${escaped}\\1`, 'g');
+    const urlRefRe = new RegExp(`url\\(#${escaped}\\)`, 'g');
+    const hrefRefRe = new RegExp(`(href\\s*=\\s*["'])#${escaped}(["'])`, 'g');
+    defsMarkup = defsMarkup.replace(idAttrRe, `id="${newDefId}"`).replace(hrefRefRe, `$1#${newDefId}$2`);
+    groupMarkup = groupMarkup.replace(urlRefRe, `url(#${newDefId})`);
+  }
+
+  return { defsMarkup, groupMarkup, isStandalone: true };
+}
+
+/**
+ * Injects extra `<defs>` items into an SVG string (creating `<defs>` if absent).
+ */
+function injectDefsIntoSvg(svg: string, extraDefs: string): string {
+  const trimmed = extraDefs.trim();
+  if (!trimmed) return svg;
+  if (/<defs\b[^>]*\/>/i.test(svg)) {
+    return svg.replace(/<defs\b[^>]*\/>/i, `<defs>${trimmed}</defs>`);
+  }
+  if (/<defs\b[^>]*>/i.test(svg)) {
+    return svg.replace(/<defs\b[^>]*>/i, (m) => `${m}${trimmed}`);
+  }
+  return svg.replace(/<svg\b[^>]*>/i, (m) => `${m}<defs>${trimmed}</defs>`);
+}
+
+const RIG_BACK_VIEW_RE =
+  /\b(from\s+behind|rear\s+view|back\s+view|peephole|facing\s+the\s+door|facing\s+away|turns?\s+away|walks?\s+away|looking\s+out\s+(?:the\s+)?window|back\s+to\s+camera)\b|sau\s*lưng|phía\s*sau|mắt\s*thần|quay\s*lưng|nhìn\s*cửa|quay\s*mặt\s*đi|bước\s*vào\s*cửa|nhìn\s*ra\s*cửa\s*sổ/i;
+const RIG_LEFT_VIEW_RE =
+  /\b(facing\s+left|looking\s+left|walks?\s+left|turns?\s+left|moving\s+left|toward\s+the\s+left)\b|sang\s*trái|qua\s*trái|nhìn\s*trái|quay\s*trái|bước\s*trái/i;
+const RIG_SIDE_VIEW_RE =
+  /\b(side\s+view|profile|walking|approaches?|approaching|facing\s+right|looking\s+right|walks?\s+right|turns?\s+right|toward\s+the\s+door|toward\s+the\s+right|stepping)\b|nghiêng|đi\s*bộ|bước\s*tới|sang\s*phải|qua\s*phải|nhìn\s*phải|quay\s*phải|quay\s*sang/i;
+
+/**
+ * Automatically selects which character rig angle best matches a scene (0 tokens):
+ * - 'back' for rear/peephole/facing-door shots
+ * - 'side' (mirror:true for LEFT) for profile/walking/left-right shots
+ * - 'front' otherwise
+ */
+export function detectCharacterRigView(scene: SceneItem): {
+  view: CharacterRigView;
+  mirror: boolean;
+  label: string;
+} {
+  if (scene.facingOverride && scene.facingOverride !== 'auto') {
+    if (scene.facingOverride === 'back') return { view: 'back', mirror: false, label: 'Sau lưng (chọn)' };
+    if (scene.facingOverride === 'left') return { view: 'side', mirror: true, label: 'Trái ↔ (chọn)' };
+    if (scene.facingOverride === 'right') return { view: 'side', mirror: false, label: 'Phải (chọn)' };
+    return { view: 'front', mirror: false, label: 'Trước (chọn)' };
+  }
+  const text = `${scene.visualPrompt || ''} ${scene.narration || ''}`;
+  if (RIG_BACK_VIEW_RE.test(text)) {
+    return { view: 'back', mirror: false, label: 'Sau lưng' };
+  }
+  if (RIG_LEFT_VIEW_RE.test(text)) {
+    return { view: 'side', mirror: true, label: 'Trái ↔' };
+  }
+  if (RIG_SIDE_VIEW_RE.test(text)) {
+    return { view: 'side', mirror: false, label: 'Nghiêng phải' };
+  }
+  return { view: 'front', mirror: false, label: 'Chính diện' };
+}
+
+/**
+ * Resolves the best available SVG rig markup for a character in `scene`,
+ * wrapping with horizontal mirror (`translate(600,0) scale(-1,1)`) inside a dedicated
+ * `#char-<id>-flip` group so outer placement & `data-pivot` stay completely clean.
+ */
+export function resolveCharacterRigSvgForScene(
+  scene: SceneItem,
+  asset: SvgAssetSnippet,
+  entityDef?: Pick<EntityDefinition, 'id' | 'label' | 'visualDesc'>
+): { svg: string; view: CharacterRigView; mirror: boolean; label: string } {
+  const picked = detectCharacterRigView(scene);
+
+  // Uploaded transparent PNG/WebP sprite cutout (0 token, zero broken joints!)
+  if (asset.spriteUrl) {
+    const mirror = picked.mirror;
+    return {
+      svg: buildSpriteCharacterSvg(asset.entityId, asset.spriteUrl, mirror),
+      view: picked.view,
+      mirror,
+      label: mirror ? 'PNG · Trái ↔' : 'PNG · Chuẩn',
+    };
+  }
+
+  // Parametric Puppet Engine: instant 0-token articulated pose + view + expression + hand prop!
+  if (asset.puppetConfig) {
+    const dir = detectPuppetDirective(scene, entityDef, asset.puppetConfig);
+    const rendered = renderPuppetSvg(asset.entityId, asset.puppetConfig, {
+      view: dir.view,
+      mirror: dir.mirror,
+      pose: dir.pose,
+      expression: dir.expression,
+      outfitStyle: dir.outfitStyle,
+      heldProp: dir.heldProp,
+      standalone: true,
+    });
+    const viewName =
+      dir.view === 'back' ? 'Sau lưng' : dir.mirror ? 'Trái ↔' : dir.view === 'side' ? 'Phải' : 'Trước';
+    return {
+      svg: rendered.svg,
+      view: dir.view,
+      mirror: dir.mirror,
+      label: `${viewName} · ${dir.pose}${dir.heldProp !== 'none' ? ` + ${dir.heldProp}` : ''}`,
+    };
+  }
+
+  let chosenView: CharacterRigView = picked.view;
+  let chosenSvg =
+    picked.view === 'back'
+      ? asset.views?.back || ''
+      : picked.view === 'side'
+      ? asset.views?.side || ''
+      : asset.svg || asset.views?.front || '';
+
+  let mirror = picked.mirror;
+  if (!chosenSvg) {
+    chosenView = 'front';
+    chosenSvg = asset.svg || asset.views?.front || '';
+    // Allow explicit left-mirroring even if only front view exists when user forces 'left'
+    mirror = scene.facingOverride === 'left';
+  }
+
+  // Isolate mirror transform inside dedicated `#char-<id>-flip` while preserving root ID & data-pivot!
+  if (mirror && chosenSvg) {
+    const id = slugifyEntityId(asset.entityId);
+    const rootId = `char-${id}-root`;
+    const inner = extractSvgGroupById(chosenSvg, rootId);
+    if (inner) {
+      const hasFlipWrapper = new RegExp(`\\bid\\s*=\\s*["']char-${id}-flip["']`, 'i').test(inner);
+      if (!hasFlipWrapper) {
+        const innerRenamed = inner.replace(
+          new RegExp(`^<g\\b([^>]*)\\bid\\s*=\\s*["']${rootId}["']`, 'i'),
+          `<g$1id="${rootId}-m"`
+        );
+        const mirroredInner = `<g id="${rootId}" data-pivot="300,840"><g id="char-${id}-flip" transform="translate(600,0) scale(-1,1)">${innerRenamed}</g></g>`;
+        chosenSvg = replaceSvgGroupById(chosenSvg, rootId, mirroredInner);
+      }
+    }
+  }
+
+  return {
+    svg: chosenSvg,
+    view: chosenView,
+    mirror,
+    label: chosenView === 'front' && !mirror ? 'Chính diện' : picked.label,
+  };
+}
+
+/**
+ * Normalizes / clamps placement transforms for standalone 600x900 character rigs.
+ * ALWAYS outputs positive uniform `scale(s)` (NEVER negative scaleX/scaleY!) so
+ * LLM placeholders can never flip characters upside-down or double-mirror them.
+ */
+export function sanitizeStandalonePlacement(
+  rawTransform: string,
+  vw: number,
+  vh: number,
+  slotIndex: number,
+  totalSlots: number
+): string {
+  const defaultScale = Math.round(((vh * (totalSlots > 1 ? 0.44 : 0.5)) / 750) * 100) / 100;
+  const slotCenterX = totalSlots > 1 ? (vw / (totalSlots + 1)) * (slotIndex + 1) : vw / 2;
+  const defaultTx = Math.round(slotCenterX - 300 * defaultScale);
+  const defaultTy = Math.round(vh * 0.74 - 840 * defaultScale);
+  const fallback = `translate(${defaultTx},${defaultTy}) scale(${defaultScale})`;
+
+  if (!rawTransform) return fallback;
+
+  const tMatch = rawTransform.match(/translate\(\s*([-\d.]+)(?:[\s,]+([-\d.]+))?\s*\)/i);
+  const sMatch = rawTransform.match(/scale\(\s*([-\d.]+)(?:[\s,]+([-\d.]+))?\s*\)/i);
+  const tx = tMatch ? Number.parseFloat(tMatch[1]) : NaN;
+  const ty = tMatch && tMatch[2] !== undefined ? Number.parseFloat(tMatch[2]) : NaN;
+  const sx = sMatch ? Number.parseFloat(sMatch[1]) : NaN;
+
+  if (!Number.isFinite(sx) || Math.abs(sx) < 0.45 || Math.abs(sx) > 2.2) {
+    return fallback;
+  }
+  const absScale = Math.round(Math.abs(sx) * 100) / 100;
+  const finalTx = Number.isFinite(tx) ? tx : defaultTx;
+  const finalTy = Number.isFinite(ty) ? ty : defaultTy;
+
+  // If the LLM used negative scaleX/scaleY, discard its shifted origin X so the positive character stays centered where placed
+  const compensatedTx = sx < 0 ? finalTx - 600 * absScale : finalTx;
+  const feetX = compensatedTx + 300 * absScale;
+  const feetY = finalTy + 840 * absScale;
+  const headY = finalTy + 95 * absScale;
+
+  if (
+    feetY < vh * 0.35 ||
+    feetY > vh * 0.88 ||
+    headY < vh * 0.02 ||
+    feetX < vw * 0.16 ||
+    feetX > vw * 0.84
+  ) {
+    return fallback;
+  }
+
+  return `translate(${Math.round(compensatedTx)},${Math.round(finalTy)}) scale(${absScale})`;
 }
 
 /**
@@ -176,6 +485,7 @@ export function applyLockedLocationLayers(
  * replaces `<g id="char-<charId>-root">` (or fallback `<g id="char-root">`) with the exact
  * canonical character rig while PRESERVING any `transform="..."` the model placed on the
  * placeholder so position, scale, and horizontal flip still adapt to each scene!
+ * Automatically extracts & namespaces `<defs>` for standalone `/api/char-rig` SVGs.
  */
 export function applyLockedCharacterRigs(
   generatedSvg: string,
@@ -183,10 +493,17 @@ export function applyLockedCharacterRigs(
 ): string {
   if (!generatedSvg || !lockedCharacterSvgs) return generatedSvg;
   let out = generatedSvg;
+  let injectedDefs = '';
 
-  for (const [rawId, canonicalGroup] of Object.entries(lockedCharacterSvgs)) {
+  for (const [rawId, canonicalInput] of Object.entries(lockedCharacterSvgs)) {
     const id = slugifyEntityId(rawId);
-    if (!canonicalGroup || !canonicalGroup.trim()) continue;
+    if (!canonicalInput || !canonicalInput.trim()) continue;
+
+    const { defsMarkup, groupMarkup: canonicalGroup, isStandalone } = extractStandaloneRigParts(
+      canonicalInput,
+      id
+    );
+    if (defsMarkup) injectedDefs += defsMarkup;
 
     const rootId = `char-${id}-root`;
     const placeholder =
@@ -200,10 +517,39 @@ export function applyLockedCharacterRigs(
       const tMatch = openTagMatch?.[1].match(/\btransform\s*=\s*["']([^"']+)["']/i);
       if (tMatch) placementTransform = tMatch[1].trim();
     }
+    // Clamp / normalize placement transform for standalone 600x900 rigs so characters
+    // never end up tiny in a corner (`translate(40, 20)`) or clipped off-screen.
+    if (isStandalone) {
+      const vbMatch = out.match(/viewBox\s*=\s*["']\s*[\d.\-]+\s+[\d.\-]+\s+([\d.]+)\s+([\d.]+)\s*["']/i);
+      const vw = vbMatch ? Number.parseFloat(vbMatch[1]) : 1080;
+      const vh = vbMatch ? Number.parseFloat(vbMatch[2]) : 1920;
+      const entries = Object.keys(lockedCharacterSvgs);
+      const slotIndex = Math.max(0, entries.indexOf(rawId));
+      placementTransform = sanitizeStandalonePlacement(
+        placementTransform,
+        vw,
+        vh,
+        slotIndex,
+        entries.length
+      );
+    }
 
-    // Wrap canonical group inside a fresh positioned wrapper if the model supplied a transform
+    // Compute scene-space foot pivot so `animTracks` targeting `char-<id>-root` ALWAYS pivot at the character's feet (never 540,960!)
+    let scenePivotAttr = '';
+    if (isStandalone && placementTransform) {
+      const tM = placementTransform.match(/translate\(\s*([-\d.]+)(?:[\s,]+([-\d.]+))?\s*\)/i);
+      const sM = placementTransform.match(/scale\(\s*([-\d.]+)(?:[\s,]+([-\d.]+))?\s*\)/i);
+      const pTx = tM ? Number.parseFloat(tM[1]) : 0;
+      const pTy = tM && tM[2] !== undefined ? Number.parseFloat(tM[2]) : 0;
+      const pS = sM ? Math.abs(Number.parseFloat(sM[1])) : 1;
+      if (Number.isFinite(pTx) && Number.isFinite(pTy) && Number.isFinite(pS)) {
+        scenePivotAttr = ` data-pivot="${Math.round(pTx + 300 * pS)},${Math.round(pTy + 840 * pS)}"`;
+      }
+    }
+
+    // Wrap canonical group inside a fresh positioned wrapper (positive scale only, scene-space pivot preserved)
     const mergedGroup = placementTransform
-      ? `<g id="${rootId}" transform="${placementTransform}">${canonicalGroup.replace(
+      ? `<g id="${rootId}"${scenePivotAttr} transform="${placementTransform}">${canonicalGroup.replace(
           new RegExp(`^<g\\b([^>]*)\\bid\\s*=\\s*["']${rootId}["']`, 'i'),
           `<g$1id="${rootId}-rig"`
         )}</g>`
@@ -230,6 +576,9 @@ export function applyLockedCharacterRigs(
     }
   }
 
+  if (injectedDefs) {
+    out = injectDefsIntoSvg(out, injectedDefs);
+  }
   return out;
 }
 
@@ -564,7 +913,14 @@ export function cloneSvgAssets(assets?: ProjectSvgAssets): ProjectSvgAssets {
     propCatalog: assets.propCatalog
       ? assets.propCatalog.map((p) => ({ ...p, aliases: p.aliases ? [...p.aliases] : undefined }))
       : undefined,
-    characters: assets.characters ? { ...assets.characters } : undefined,
+    characters: assets.characters
+      ? Object.fromEntries(
+          Object.entries(assets.characters).map(([k, v]) => [
+            k,
+            { ...v, views: v.views ? { ...v.views } : undefined, rigIds: [...v.rigIds], pivots: { ...v.pivots } },
+          ])
+        )
+      : undefined,
     locations: assets.locations ? { ...assets.locations } : undefined,
     props: assets.props ? { ...assets.props } : undefined,
     motionSignature: assets.motionSignature
@@ -583,6 +939,73 @@ export function cloneSvgAssets(assets?: ProjectSvgAssets): ProjectSvgAssets {
  * Automatically harvests NEW canonical entity SVG snippets from a freshly generated scene.
  * Never overwrites an already-stored snippet unless explicitly forced via user Pin action.
  */
+const CHAR_POSE_OR_OUTFIT_CHANGE_RE =
+  /\b(pajamas?|nightgown|robe|suit|uniform|dress|costume|armor|towel|bath|shower|swimming|sleeping|asleep|lying|sitting|sit|desk|chair|throne|typing|keyboard|computer|laptop|hiding|hide|bush|crouching|kneeling|crawling|climbing|driving|riding|running|jumping|falling|flying|binoculars?|telescope|key|keys|umbrella|phone|mirror|split[-\s]?screen|close[-\s]?up|extreme\s+close|pov|from\s+behind|rear\s+view)\b|đồ\s*ngủ|mặc\s+bộ|thay\s+đồ|ngồi|nằm|ngủ|núp|bụi\s*cây|quỳ|trèo|lái\s*xe|chạy|nhảy|bàn\s*phím|máy\s*tính|ống\s*nhòm|chìa\s*khóa|điện\s*thoại|tắm|cận\s*cảnh|sau\s*lưng|tách\s*màn/i;
+
+const LOC_CAMERA_SHIFT_RE =
+  /\b(split[-\s]?screen|close[-\s]?up|extreme\s+close|macro|pov|from\s+above|bird'?s?\s*eye|aerial|worm'?s?\s*eye|overhead|top[-\s]?down|inside\s+looking\s+out|outside\s+looking\s+in|flashback|dream|fantasy|imagining)\b|tách\s*màn|cận\s*cảnh|từ\s*trên\s*xuống|tưởng\s*tượng|hồi\s*tưởng|giấc\s*mơ/i;
+
+/**
+ * Decides whether a character asset should be HARD-merged verbatim (`true`)
+ * or passed as a SOFT reference in the prompt so AI can freely change pose/outfit/props (`false`).
+ */
+export function shouldHardLockCharacter(
+  scene: SceneItem,
+  asset: SvgAssetSnippet | undefined,
+  mode: ContinuityLockMode = 'auto'
+): boolean {
+  if (!asset?.svg) return false;
+  // Parametric puppets already handle lie/sit/walk/peek/hold-phone/back/side/left natively
+  // so they can stay hard-merged verbatim with ZERO missing limbs!
+  if (asset.puppetConfig) {
+    // Do NOT hard-insert a remote phone caller (e.g. landlord) standing physically inside the room!
+    if (Array.isArray(scene.characterIds) && isRemotePhoneCaller(scene, asset.entityId, scene.characterIds)) {
+      return false;
+    }
+    if (scene.lockCharacters === false) return false;
+    if (scene.lockCharacters === true) return true;
+    return mode !== 'soft';
+  }
+  // Standalone character rigs from /api/char-rig (clean <g id="char-<id>-root">, no bg rect, no <filter>)
+  // are safe to hard-merge verbatim WITH namespaced <defs>! Unsafe manual full-scene SVGs stay soft.
+  if (asset.sourceSceneId === 'manual' && !isCleanStandaloneRigSvg(asset.svg, asset.entityId)) {
+    return false;
+  }
+  if (asset.sourceSceneId !== 'manual' && !asset.pinned && asset.sourceSceneId === scene.id) {
+    return false;
+  }
+  if (scene.lockCharacters === false) return false;
+  if (scene.lockCharacters === true) return true;
+  if (mode === 'soft') return false;
+  if (mode === 'hard') return true;
+  // mode === 'auto': unlock automatically when the scene changes outfit, pose, camera, or hand prop
+  const text = `${scene.visualPrompt || ''} ${scene.narration || ''}`;
+  return !CHAR_POSE_OR_OUTFIT_CHANGE_RE.test(text);
+}
+
+/**
+ * Decides whether a location #bg/#mid asset should be HARD-merged verbatim (`true`)
+ * or passed as a SOFT architectural anchor reference (`false`).
+ */
+export function shouldHardLockLocation(
+  scene: SceneItem,
+  asset: SvgAssetSnippet | undefined,
+  mode: ContinuityLockMode = 'auto'
+): boolean {
+  if (!asset?.svg) return false;
+  if (asset.sourceSceneId === 'manual' && !isCleanStandaloneLocationSvg(asset.svg)) return false;
+  if (asset.sourceSceneId !== 'manual' && !asset.pinned && asset.sourceSceneId === scene.id) {
+    return false;
+  }
+  if (scene.lockLocationBg === false) return false;
+  if (scene.lockLocationBg === true) return true;
+  if (mode === 'soft') return false;
+  if (mode === 'hard') return true;
+  // mode === 'auto': unlock when camera angle/framing drastically shifts (e.g. split-screen, close-up, POV)
+  const text = `${scene.visualPrompt || ''} ${scene.narration || ''}`;
+  return !LOC_CAMERA_SHIFT_RE.test(text);
+}
+
 export function harvestSceneAssets(
   scene: SceneItem,
   existing?: ProjectSvgAssets
@@ -596,7 +1019,10 @@ export function harvestSceneAssets(
     if (!next.characters) next.characters = {};
     for (const rawId of charIds) {
       const id = slugifyEntityId(rawId);
-      if (next.characters[id]) continue; // Never overwrite existing/pinned character automatically
+      const prevChar = next.characters[id];
+      // Never overwrite pinned assets or assets harvested from a different scene;
+      // DO refresh when re-drawing the very same unpinned source scene.
+      if (prevChar && (prevChar.pinned || prevChar.sourceSceneId !== scene.id)) continue;
       const snippet = extractCharacterAssetFromScene(scene, id, {
         pinned: false,
         allowSingleFallback: charIds.length === 1,
@@ -611,7 +1037,8 @@ export function harvestSceneAssets(
   if (scene.locationKey) {
     const locKey = slugifyEntityId(scene.locationKey);
     if (!next.locations) next.locations = {};
-    if (!next.locations[locKey]) {
+    const prevLoc = next.locations[locKey];
+    if (!prevLoc || (!prevLoc.pinned && prevLoc.sourceSceneId === scene.id)) {
       const locSnippet = extractLocationAssetFromScene(scene, locKey, { pinned: false });
       if (locSnippet) {
         next.locations[locKey] = locSnippet;
@@ -624,7 +1051,8 @@ export function harvestSceneAssets(
     if (!next.props) next.props = {};
     for (const rawProp of scene.propIds) {
       const propId = slugifyEntityId(rawProp);
-      if (next.props[propId]) continue;
+      const prevProp = next.props[propId];
+      if (prevProp && (prevProp.pinned || prevProp.sourceSceneId !== scene.id)) continue;
       const propSnippet = extractPropAssetFromScene(scene, propId, { pinned: false });
       if (propSnippet) {
         next.props[propId] = propSnippet;
@@ -1144,6 +1572,11 @@ export function validateSvgContinuity(opts: {
   // 6. Detect model-redeclared dw-* defs (silently stripped on save, flagged for visibility)
   if (/<(pattern|radialGradient|linearGradient)\b[^>]*\bid\s*=\s*["']dw-[^"']+["']/i.test(opts.svg)) {
     warnings.push('Model tự khai báo đè mã texture dw-* (đã tự lọc bỏ để giữ đúng bảng màu/ánh sáng chuẩn).');
+  }
+
+  // 7. Detect dangerous single-arg negative scale(-x) that flips characters upside down
+  if (/scale\(\s*-\s*[\d.]+\s*\)/i.test(opts.svg)) {
+    warnings.push('Phát hiện lệnh scale âm 1 tham số (dễ lật ngược trục Y) — nên dùng bộ chọn hướng Trái/Phải của Dorawave.');
   }
 
   return warnings;

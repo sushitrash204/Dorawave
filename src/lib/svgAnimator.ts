@@ -1,4 +1,43 @@
-import type { KeyframeAnimTrack, SceneItem } from '@/types/project';
+import type { KeyframeAnimTrack, RigMotionMode, SceneItem } from '@/types/project';
+
+export interface EvalOptions {
+  /** 'cutout' (default, safe): disables limb/head bone rotations from LLM tracks to prevent joint flipping */
+  rigMotionMode?: RigMotionMode;
+  /** Optional per-character override map (keyed by slugified char id) */
+  characterMotionModes?: Record<string, RigMotionMode>;
+}
+
+const CHAR_BONE_SUFFIX_RE =
+  /-(head|torso|body|coat-tail|coat|arm-l|arm-r|arm|forearm-l|forearm-r|forearm|hand-l|hand-r|leg-l|leg-r|leg|calf-l|calf-r|calf|flip|rig)$/i;
+
+const CHAR_ROOT_RE = /^char-(?:[a-z0-9-]+-)?root$/i;
+
+function isCharBoneId(cleanId: string): boolean {
+  return /^char-/i.test(cleanId) && CHAR_BONE_SUFFIX_RE.test(cleanId);
+}
+
+function getSafeRotLimit(cleanId: string, mode: RigMotionMode): number {
+  if (/-head$/i.test(cleanId)) return mode === 'cutout' ? 0 : 12;
+  if (CHAR_ROOT_RE.test(cleanId) || /-(torso|body)$/i.test(cleanId)) {
+    return mode === 'cutout' ? 3 : 6;
+  }
+  if (/-(arm|forearm|hand|leg|calf)/i.test(cleanId)) {
+    return mode === 'cutout' ? 0 : 28;
+  }
+  return 35;
+}
+
+function clampVal(v: number, limit: number): number {
+  return Math.max(-limit, Math.min(limit, v));
+}
+
+function resolveCharMode(cleanId: string, opts?: EvalOptions): RigMotionMode {
+  const defaultMode: RigMotionMode = opts?.rigMotionMode || 'cutout';
+  if (!opts?.characterMotionModes) return defaultMode;
+  const m = cleanId.match(/^char-([a-z0-9-]+?)(?:-(?:root|head|torso|body|arm|forearm|hand|leg|calf|coat|flip|rig))?$/i);
+  if (m && opts.characterMotionModes[m[1]]) return opts.characterMotionModes[m[1]];
+  return defaultMode;
+}
 
 export function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
@@ -46,21 +85,50 @@ export function applyPivot(
   sx = 1,
   sy = 1,
   fallbackCx = 540,
-  fallbackCy = 960
+  fallbackCy = 960,
+  viewW = 1080,
+  viewH = 1920
 ) {
   if (!el) return;
   const base = getBaseTransform(el);
   const pivotAttr = el.getAttribute('data-pivot');
   let px = fallbackCx;
   let py = fallbackCy;
+  let validPivot = false;
   if (pivotAttr) {
     const parts = pivotAttr.split(/[\s,]+/).map(Number);
-    if (parts.length >= 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+    if (
+      parts.length >= 2 &&
+      Number.isFinite(parts[0]) &&
+      Number.isFinite(parts[1]) &&
+      parts[0] >= -viewW * 0.5 &&
+      parts[0] <= viewW * 1.5 &&
+      parts[1] >= -viewH * 0.5 &&
+      parts[1] <= viewH * 1.5
+    ) {
       px = parts[0];
       py = parts[1];
+      validPivot = true;
     }
   }
-  const animTransform = `translate(${(px + tx).toFixed(2)}, ${(py + ty).toFixed(2)}) rotate(${rotDeg.toFixed(2)}) scale(${sx.toFixed(3)}, ${sy.toFixed(3)}) translate(${(-px).toFixed(2)}, ${(-py).toFixed(2)})`;
+  if (!validPivot && typeof (el as SVGGraphicsElement).getBBox === 'function') {
+    try {
+      const bb = (el as SVGGraphicsElement).getBBox();
+      if (Number.isFinite(bb.width) && bb.width > 0 && Number.isFinite(bb.height) && bb.height > 0) {
+        px = bb.x + bb.width / 2;
+        py = bb.y + bb.height;
+      }
+    } catch {}
+  }
+
+  // If element's base transform mirrors horizontally (scale(-1, 1)), invert rotation & tx so motion matches visual facing
+  const isMirrored = /scale\(\s*-\s*[\d.]+/i.test(base);
+  const safeRot = isMirrored ? -rotDeg : rotDeg;
+  const safeTx = isMirrored ? -tx : tx;
+  const safeSx = Math.max(0.1, Math.min(3.5, sx));
+  const safeSy = Math.max(0.1, Math.min(3.5, sy));
+
+  const animTransform = `translate(${(px + safeTx).toFixed(2)}, ${(py + ty).toFixed(2)}) rotate(${safeRot.toFixed(2)}) scale(${safeSx.toFixed(3)}, ${safeSy.toFixed(3)}) translate(${(-px).toFixed(2)}, ${(-py).toFixed(2)})`;
   el.setAttribute('transform', base ? `${animTransform} ${base}` : animTransform);
 }
 
@@ -90,7 +158,8 @@ export function evaluateRiggedSvg(
   svg: SVGSVGElement,
   scene: SceneItem,
   localSec: number,
-  progress: number
+  progress: number,
+  options?: EvalOptions
 ): EvalResult {
   const t = clamp01(progress);
   const eased = 0.5 - 0.5 * Math.cos(Math.PI * t);
@@ -172,7 +241,7 @@ export function evaluateRiggedSvg(
     }
   }
 
-  // Tier 2 & 3: Evaluate JSON KeyframeAnimTrack[]
+  // Tier 2 & 3: Evaluate JSON KeyframeAnimTrack[] (with safe Cut-Out gating & angle clamping)
   const tracks: KeyframeAnimTrack[] = Array.isArray(scene.animTracks) ? scene.animTracks : [];
   for (const track of tracks) {
     const cleanId = track.target?.replace(/^#/, '').trim() || '';
@@ -182,6 +251,19 @@ export function evaluateRiggedSvg(
 
     // Avoid overwriting top-level depth parallax transform if a track targets a whole depth layer
     const isTopLayer = layerIdSet.has(cleanId);
+    const charMode = resolveCharMode(cleanId, options);
+    const isBone = isCharBoneId(cleanId);
+    const isCharRoot = CHAR_ROOT_RE.test(cleanId);
+
+    // Cut-Out safety: skip LLM-generated limb/head bone rotations completely so characters never tear or flip!
+    if (isBone && charMode === 'cutout') {
+      continue;
+    }
+
+    const rotLimit = getSafeRotLimit(cleanId, charMode);
+    const scaleMin = isCharRoot ? 0.94 : 0.1;
+    const scaleMax = isCharRoot ? 1.06 : 3.0;
+    const clampScale = (s: number) => Math.max(scaleMin, Math.min(scaleMax, s));
 
     const fromT = typeof track.fromT === 'number' ? track.fromT : 0;
     const toT = typeof track.toT === 'number' ? track.toT : 1;
@@ -191,12 +273,12 @@ export function evaluateRiggedSvg(
     const phase = typeof track.phase === 'number' && Number.isFinite(track.phase) ? track.phase : 0;
 
     if (track.mode === 'tween') {
-      const rot = track.rot ? lerp(track.rot[0], track.rot[1], p) : 0;
+      const rot = track.rot ? clampVal(lerp(track.rot[0], track.rot[1], p), rotLimit) : 0;
       const tx = track.tx ? lerp(track.tx[0], track.tx[1], p) : 0;
       const ty = track.ty ? lerp(track.ty[0], track.ty[1], p) : 0;
-      const sc = track.scale ? Math.max(0.1, lerp(track.scale[0], track.scale[1], p)) : 1;
+      const sc = track.scale ? clampScale(lerp(track.scale[0], track.scale[1], p)) : 1;
       if (!isTopLayer && (track.rot || track.tx || track.ty || track.scale)) {
-        applyPivot(el, rot, tx, ty, sc, sc, cx, cy);
+        applyPivot(el, rot, isCharRoot && charMode === 'cutout' ? clampVal(tx, 14) : tx, isCharRoot && charMode === 'cutout' ? clampVal(ty, 10) : ty, sc, sc, cx, cy, w, h);
       }
       if (track.opacity) {
         el.setAttribute('opacity', clamp01(lerp(track.opacity[0], track.opacity[1], p)).toFixed(3));
@@ -204,12 +286,12 @@ export function evaluateRiggedSvg(
     } else if (track.mode === 'oscillate') {
       const activeMul = fromT === 0 && toT === 1 ? 1 : inWindow ? 1 : 0;
       const wave01 = (Math.sin(localSec * speed + phase) * 0.5 + 0.5) * activeMul;
-      const rot = track.rot ? lerp(track.rot[0], track.rot[1], wave01) : 0;
+      const rot = track.rot ? clampVal(lerp(track.rot[0], track.rot[1], wave01), rotLimit) : 0;
       const tx = track.tx ? lerp(track.tx[0], track.tx[1], wave01) : 0;
       const ty = track.ty ? lerp(track.ty[0], track.ty[1], wave01) : 0;
-      const sc = track.scale ? Math.max(0.1, lerp(track.scale[0], track.scale[1], wave01)) : 1;
+      const sc = track.scale ? clampScale(lerp(track.scale[0], track.scale[1], wave01)) : 1;
       if (!isTopLayer && (track.rot || track.tx || track.ty || track.scale)) {
-        applyPivot(el, rot, tx, ty, sc, sc, cx, cy);
+        applyPivot(el, rot, isCharRoot && charMode === 'cutout' ? clampVal(tx, 14) : tx, isCharRoot && charMode === 'cutout' ? clampVal(ty, 10) : ty, sc, sc, cx, cy, w, h);
       }
       if (track.opacity) {
         el.setAttribute('opacity', clamp01(lerp(track.opacity[0], track.opacity[1], wave01)).toFixed(3));
@@ -224,11 +306,11 @@ export function evaluateRiggedSvg(
         const ampX = track.tx ? Math.abs(track.tx[1] - track.tx[0]) * 0.5 || track.tx[1] : 6;
         const ampRot = track.rot ? Math.abs(track.rot[1] - track.rot[0]) * 0.5 || track.rot[1] : 1.5;
         const vx = Math.sin(localSec * (speed * 22)) * Math.min(18, ampX);
-        const vr = Math.sin(localSec * (speed * 18)) * Math.min(6, ampRot);
-        if (!isTopLayer) applyPivot(el, vr, vx, 0, 1, 1, cx, cy);
+        const vr = clampVal(Math.sin(localSec * (speed * 18)) * Math.min(6, ampRot), rotLimit || 2);
+        if (!isTopLayer) applyPivot(el, vr, vx, 0, 1, 1, cx, cy, w, h);
         if (track.opacity) el.setAttribute('opacity', String(clamp01(track.opacity[1])));
       } else {
-        if (!isTopLayer) applyPivot(el, 0, 0, 0, 1, 1, cx, cy);
+        if (!isTopLayer) applyPivot(el, 0, 0, 0, 1, 1, cx, cy, w, h);
         if (track.opacity) el.setAttribute('opacity', String(clamp01(track.opacity[0])));
       }
     }

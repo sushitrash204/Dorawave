@@ -19,17 +19,23 @@ import {
   Users,
   MapPin,
   Wand2,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   ANIMATION_FX_OPTIONS,
+  ART_STYLE_PRESETS,
   SUBJECT_ACTION_OPTIONS,
   SUBTITLE_FONT_OPTIONS,
   TRANSITION_OPTIONS,
   VIDEO_COLOR_PALETTES,
   WEATHER_OPTIONS,
+  getArtStylePreset,
   getVideoColorPalette,
   resolveBatchConfig,
+  type ArtStyleId,
+  type ContinuityLockMode,
   type LlmProviderConfig,
+  type RigMotionMode,
   type SceneAnimationFx,
   type SceneItem,
   type SceneTransition,
@@ -55,10 +61,15 @@ import {
   extractMotionSignatureFromScene,
   extractPropAssetFromScene,
   harvestSceneAssets,
+  resolveCharacterRigSvgForScene,
   resolveSceneEntitiesSafe,
+  shouldHardLockCharacter,
+  shouldHardLockLocation,
   slugifyEntityId,
 } from '@/lib/svgContinuity';
 import { CastRegistryPanel, SceneEntityChips } from '@/components/CastManager';
+import ReferenceSvgBox from '@/components/ReferenceSvgBox';
+import { evaluateSvgWithGeminiDecision } from '@/lib/svgRaster';
 
 interface VisualsTabProps {
   project: StoryProject;
@@ -99,6 +110,12 @@ export default function VisualsTab({
   const [batchProgress, setBatchProgress] = useState('');
   const [showSvgCode, setShowSvgCode] = useState(false);
   const [showGlobalStyle, setShowGlobalStyle] = useState(true);
+  const [qaBusyId, setQaBusyId] = useState<string | null>(null);
+  const [fixPrompts, setFixPrompts] = useState<Record<string, string>>({});
+  const [sendCurrentSvgOnFix, setSendCurrentSvgOnFix] = useState(true);
+  const [prevSvgBackup, setPrevSvgBackup] = useState<
+    Record<string, { svgCode: string; animTracks?: SceneItem['animTracks']; svgQa?: SceneItem['svgQa'] }>
+  >({});
   const [applyPaletteToScenes, setApplyPaletteToScenes] = useState(true);
   const stopBatchRef = useRef(false);
   const batchAbortRef = useRef<AbortController | null>(null);
@@ -149,7 +166,7 @@ export default function VisualsTab({
     }));
   };
 
-  const generateSvg = async (scene: SceneItem): Promise<boolean> => {
+  const generateSvg = async (scene: SceneItem, manualFeedback?: string): Promise<boolean> => {
     setBusyId(scene.id);
     onUpdateProject((p) => ({
       ...p,
@@ -172,47 +189,158 @@ export default function VisualsTab({
         isOpencode: providerConfig.protocol === 'opencode-cli',
       });
 
-      const res = await fetch('/api/svg-scene', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: project.canvasModel || modelItems[0]?.id,
-          provider: providerConfig,
-          title: scene.title,
-          narration: scene.narration,
-          visualPrompt: scene.visualPrompt || scene.narration,
-          styleBible: project.styleBible || '',
-          storyOutline: buildStoryOutline(project.scenes),
-          palette: {
-            name: activePalette.name,
-            bgColor: activePalette.bgColor,
-            frameColor: activePalette.frameColor,
-          },
-          prevSceneSummary,
-          characterIds: Array.isArray(scene.characterIds) ? resolved.characterIds : undefined,
-          locationKey: resolved.locationKey,
-          lockedLocationSvg:
-            scene.lockLocationBg !== false && resolved.locationKey
-              ? project.svgAssets?.locations?.[resolved.locationKey]?.svg || undefined
-              : undefined,
-          lockedCharacterSvgs:
-            scene.lockCharacters !== false
-              ? (() => {
-                  const entries = resolved.characterIds
-                    .filter((cid) => Boolean(project.svgAssets?.characters?.[cid]?.svg))
-                    .map((cid) => [cid, project.svgAssets!.characters![cid].svg]);
-                  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
-                })()
-              : undefined,
-          propIds: resolved.propIds.length > 0 ? resolved.propIds : undefined,
-          continuityContext,
-          accentColor: scene.accentColor,
-          aspectRatio: project.aspectRatio,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Lỗi tạo SVG.');
+      const userFeedback = (manualFeedback ?? fixPrompts[scene.id] ?? '').trim();
+      const requestOnce = async (qaFeedback?: string, previousSvg?: string) => {
+        const res = await fetch('/api/svg-scene', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: project.canvasModel || modelItems[0]?.id,
+            provider: providerConfig,
+            title: scene.title,
+            narration: scene.narration,
+            visualPrompt: scene.visualPrompt || scene.narration,
+            artStyleId: project.artStyleId || 'ink-noir',
+            rigMotionMode: project.rigMotionMode || 'cutout',
+            styleBible: project.styleBible || '',
+            referenceSvg: project.referenceSvg || undefined,
+            previousSvg: previousSvg || undefined,
+            qaFeedback: qaFeedback || undefined,
+            storyOutline: buildStoryOutline(project.scenes),
+            palette: {
+              name: activePalette.name,
+              bgColor: activePalette.bgColor,
+              frameColor: activePalette.frameColor,
+            },
+            prevSceneSummary,
+            characterIds: Array.isArray(scene.characterIds) ? resolved.characterIds : undefined,
+            locationKey: resolved.locationKey,
+            lockedLocationSvg:
+              resolved.locationKey &&
+              shouldHardLockLocation(
+                scene,
+                project.svgAssets?.locations?.[resolved.locationKey],
+                project.continuityMode || 'auto'
+              )
+                ? project.svgAssets!.locations![resolved.locationKey].svg
+                : undefined,
+            lockedCharacterSvgs: (() => {
+              const entries = resolved.characterIds
+                .filter((cid) =>
+                  shouldHardLockCharacter(
+                    scene,
+                    project.svgAssets?.characters?.[cid],
+                    project.continuityMode || 'auto'
+                  )
+                )
+                .map((cid) => [
+                  cid,
+                  resolveCharacterRigSvgForScene(
+                    scene,
+                    project.svgAssets!.characters![cid],
+                    project.svgAssets?.cast?.find((c) => slugifyEntityId(c.id) === cid)
+                  ).svg,
+                ]);
+              return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+            })(),
+            propIds: resolved.propIds.length > 0 ? resolved.propIds : undefined,
+            continuityContext,
+            accentColor: scene.accentColor,
+            aspectRatio: project.aspectRatio,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Lỗi tạo SVG.');
+        return data;
+      };
 
+      const qaEnabled = Boolean(project.svgQaEnabled);
+      const qaThreshold = project.svgQaThreshold ?? 0.7;
+      const qaMaxRetries = Math.max(0, Math.min(3, project.svgQaMaxRetries ?? 0));
+      const qaAutoFeedback =
+        scene.svgQa && !scene.svgQa.passed
+          ? scene.svgQa.feedbackForRetry ||
+            (scene.svgQa.reasons.length > 0
+              ? `Previous draft FAILED visual QA (${scene.svgQa.reasons.join(', ')}). Fix these issues carefully to match the requested art style, scene description, and reference SVG.`
+              : undefined)
+          : undefined;
+      const initialQaFeedback = [
+        userFeedback ? `USER CORRECTION (HIGHEST PRIORITY — FIX EXACTLY THIS):\n${userFeedback}` : '',
+        qaAutoFeedback || '',
+      ]
+        .filter(Boolean)
+        .join('\n\n') || undefined;
+
+      if (scene.svgCode?.trim()) {
+        setPrevSvgBackup((prev) => ({
+          ...prev,
+          [scene.id]: {
+            svgCode: scene.svgCode!,
+            animTracks: scene.animTracks,
+            svgQa: scene.svgQa,
+          },
+        }));
+      }
+
+      const baselineSvgForFix =
+        sendCurrentSvgOnFix && userFeedback && scene.svgCode?.trim() ? scene.svgCode : undefined;
+      let bestData = await requestOnce(initialQaFeedback, baselineSvgForFix);
+      let bestQa: SceneItem['svgQa'] | undefined;
+      let bestScore = -1;
+
+      if (qaEnabled) {
+        let currentData = bestData;
+        for (let qaAttempt = 0; qaAttempt <= qaMaxRetries; qaAttempt++) {
+          try {
+            const qa = await evaluateSvgWithGeminiDecision({
+              candidateSvg: currentData.svg,
+              referenceSvg: project.referenceSvg,
+              artStyleId: project.artStyleId || 'ink-noir',
+              colorPaletteId: project.colorPaletteId,
+              styleBible: project.styleBible || '',
+              title: scene.title,
+              narration: scene.narration,
+              visualPrompt: scene.visualPrompt || scene.narration,
+              threshold: qaThreshold,
+            });
+            if (qa.score > bestScore) {
+              bestData = currentData;
+              bestScore = qa.score;
+              bestQa = {
+                passed: qa.passed,
+                score: qa.score,
+                threshold: qa.threshold,
+                checks: qa.checks,
+                reasons: qa.reasons,
+                feedbackForRetry: qa.feedbackForRetry,
+                modelUsed: qa.modelUsed,
+                referenceUsed: qa.referenceUsed,
+                checkedAt: qa.checkedAt,
+              };
+            }
+            if (qa.passed || qaAttempt >= qaMaxRetries) break;
+            onNotify(
+              `QA ${Math.round(qa.score * 100)}% (${qa.reasons.slice(0, 2).join(', ') || 'lệch style'}) → đang vẽ lại lần ${qaAttempt + 2}...`
+            );
+            currentData = await requestOnce(
+              [
+                userFeedback ? `USER CORRECTION (HIGHEST PRIORITY — FIX EXACTLY THIS):\n${userFeedback}` : '',
+                qa.feedbackForRetry || '',
+              ]
+                .filter(Boolean)
+                .join('\n\n'),
+              baselineSvgForFix
+            );
+          } catch (qaErr) {
+            onNotify(
+              `Bỏ qua QA tự động: ${qaErr instanceof Error ? qaErr.message : 'lỗi'}`
+            );
+            break;
+          }
+        }
+      }
+
+      const data = bestData;
       const continuityWarnings: string[] = Array.isArray(data.continuityWarnings)
         ? data.continuityWarnings
         : [];
@@ -234,6 +362,7 @@ export default function VisualsTab({
           ? resolved.propIds
           : undefined,
         continuityWarnings,
+        svgQa: bestQa ?? scene.svgQa,
         status: 'ready',
         errorMessage: undefined,
       };
@@ -245,9 +374,11 @@ export default function VisualsTab({
         scenes: p.scenes.map((s) => (s.id === scene.id ? updatedScene : s)),
       }));
       const harvestNote = harvested.length > 0 ? ` · Đã lưu ${harvested.length} mẫu` : '';
+      const qaNote = bestQa ? ` · QA ${bestQa.passed ? 'Đạt' : 'Cảnh báo'} ${Math.round(bestQa.score * 100)}%` : '';
       const warnNote = continuityWarnings.length > 0 ? ` · ${continuityWarnings.length} cảnh báo` : '';
+      const fixNote = userFeedback ? ' · đã gửi yêu cầu sửa' : '';
       onNotify(
-        `Đã vẽ SVG (${data.modelUsed}) · ${Array.isArray(data.animTracks) ? data.animTracks.length : 0} track${harvestNote}${warnNote}.`
+        `Đã vẽ SVG (${data.modelUsed}) · ${Array.isArray(data.animTracks) ? data.animTracks.length : 0} track${qaNote}${harvestNote}${warnNote}${fixNote}.`
       );
       return true;
     } catch (err) {
@@ -298,7 +429,14 @@ export default function VisualsTab({
       targetScenes: missing,
       model: project.canvasModel || modelItems[0]?.id || 'gemini-3.8-flash',
       providerConfig,
+      artStyleId: project.artStyleId || 'ink-noir',
       styleBible: project.styleBible || '',
+      referenceSvg: project.referenceSvg,
+      svgQaEnabled: project.svgQaEnabled,
+      svgQaThreshold: project.svgQaThreshold,
+      svgQaMaxRetries: project.svgQaMaxRetries,
+      continuityMode: project.continuityMode || 'auto',
+      rigMotionMode: project.rigMotionMode || 'cutout',
       svgAssets: project.svgAssets,
       colorPaletteId: project.colorPaletteId,
       aspectRatio: project.aspectRatio,
@@ -329,6 +467,7 @@ export default function VisualsTab({
                   sfxCues: payload.sfxCues ?? s.sfxCues,
                   ambience: payload.ambience || s.ambience,
                   continuityWarnings: payload.continuityWarnings,
+                  svgQa: payload.svgQa ?? s.svgQa,
                   status: 'ready',
                   errorMessage: undefined,
                 }
@@ -355,6 +494,83 @@ export default function VisualsTab({
       setBatchProgress(summary);
       onNotify(summary, run.okCount === run.totalCount ? 'ok' : 'err');
     }
+  };
+
+  const runManualQa = async (scene: SceneItem) => {
+    if (!scene.svgCode?.trim()) {
+      onNotify('Cảnh này chưa có SVG để chấm QA.', 'err');
+      return;
+    }
+    setQaBusyId(scene.id);
+    try {
+      const qa = await evaluateSvgWithGeminiDecision({
+        candidateSvg: scene.svgCode,
+        referenceSvg: project.referenceSvg,
+        artStyleId: project.artStyleId || 'ink-noir',
+        colorPaletteId: project.colorPaletteId,
+        styleBible: project.styleBible || '',
+        title: scene.title,
+        narration: scene.narration,
+        visualPrompt: scene.visualPrompt || scene.narration,
+        threshold: project.svgQaThreshold ?? 0.7,
+      });
+      onUpdateProject((p) => ({
+        ...p,
+        scenes: p.scenes.map((s) =>
+          s.id === scene.id
+            ? {
+                ...s,
+                svgQa: {
+                  passed: qa.passed,
+                  score: qa.score,
+                  threshold: qa.threshold,
+                  checks: qa.checks,
+                  reasons: qa.reasons,
+                  feedbackForRetry: qa.feedbackForRetry,
+                  modelUsed: qa.modelUsed,
+                  referenceUsed: qa.referenceUsed,
+                  checkedAt: qa.checkedAt,
+                },
+              }
+            : s
+        ),
+      }));
+      onNotify(
+        qa.passed
+          ? `QA Đạt ${Math.round(qa.score * 100)}% (${qa.modelUsed})`
+          : `QA Chưa đạt ${Math.round(qa.score * 100)}%: ${qa.reasons.slice(0, 2).join(', ')}`,
+        qa.passed ? 'ok' : 'err'
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Lỗi chấm QA SVG.', 'err');
+    } finally {
+      setQaBusyId(null);
+    }
+  };
+
+  const restorePrevSvg = (scene: SceneItem) => {
+    const backup = prevSvgBackup[scene.id];
+    if (!backup) return;
+    onUpdateProject((p) => ({
+      ...p,
+      scenes: p.scenes.map((s) =>
+        s.id === scene.id
+          ? {
+              ...s,
+              svgCode: backup.svgCode,
+              animTracks: backup.animTracks,
+              svgQa: backup.svgQa,
+              status: 'ready',
+            }
+          : s
+      ),
+    }));
+    setPrevSvgBackup((prev) => {
+      const next = { ...prev };
+      delete next[scene.id];
+      return next;
+    });
+    onNotify(`Đã hoàn tác về bản SVG trước của "${scene.title}".`);
   };
 
   const handleUploadImage = (file?: File) => {
@@ -544,37 +760,100 @@ export default function VisualsTab({
                   onUpdateScene={updateSelectedScene}
                 />
 
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div className="flex items-center justify-between gap-1 rounded bg-[#f8f9fb] border border-[#eef0f4] px-2 py-1.5 text-[10px]">
+                    <span className="font-semibold text-[#374151] shrink-0">Khóa</span>
+                    <select
+                      value={project.continuityMode || 'auto'}
+                      onChange={(e) => {
+                        const nextMode = e.target.value as ContinuityLockMode;
+                        onUpdateProject((p) => ({ ...p, continuityMode: nextMode }));
+                        onNotify(
+                          nextMode === 'auto'
+                            ? 'Đã bật Tự động thông minh: tự mở khóa khi đổi đồ/tư thế/đạo cụ.'
+                            : nextMode === 'soft'
+                            ? 'Đã bật Tham chiếu mềm: giữ mặt/style, tự do đổi dáng & trang phục.'
+                            : 'Đã bật Khóa cứng: luôn ghép nguyên văn nền & nhân vật.'
+                        );
+                      }}
+                      className="studio-input px-1 py-0.5 text-[10px] min-w-0"
+                    >
+                      <option value="auto">Tự động</option>
+                      <option value="soft">Mềm</option>
+                      <option value="hard">Khóa cứng</option>
+                    </select>
+                  </div>
+                  <div className="flex items-center justify-between gap-1 rounded bg-[#f8f9fb] border border-[#eef0f4] px-2 py-1.5 text-[10px]">
+                    <span className="font-semibold text-[#374151] shrink-0">Rig</span>
+                    <select
+                      value={project.rigMotionMode || 'cutout'}
+                      onChange={(e) => {
+                        const nextRig = e.target.value as RigMotionMode;
+                        onUpdateProject((p) => ({ ...p, rigMotionMode: nextRig }));
+                        onNotify(
+                          nextRig === 'cutout'
+                            ? 'Đã bật Cut-Out an toàn: chỉ thở/parallax/camera, chặn xoay khớp bậy.'
+                            : 'Đã bật Xoay khớp an toàn: đã kẹp góc đầu ±12°, thân ±6°, tay/chân ±28°.'
+                        );
+                      }}
+                      className="studio-input px-1 py-0.5 text-[10px] min-w-0"
+                      title="Cut-Out chặn xoay khớp bậy; Xoay khớp kẹp biên an toàn"
+                    >
+                      <option value="cutout">🛡 Cut-Out</option>
+                      <option value="articulated">⚙ Xoay khớp</option>
+                    </select>
+                  </div>
+                </div>
+
                 {selectedScene.locationKey &&
-                  Boolean(project.svgAssets?.locations?.[slugifyEntityId(selectedScene.locationKey)]?.svg) && (
-                    <label className="flex items-center gap-1.5 text-[10px] text-[#15803d] bg-[#f0fdf4] border border-[#bbf7d0] rounded px-2 py-1 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={selectedScene.lockLocationBg !== false}
-                        onChange={(e) => updateSelectedScene({ lockLocationBg: e.target.checked })}
-                        className="accent-[#16a34a]"
-                      />
-                      <span>
-                        <strong>Khóa cứng nền #bg/#mid</strong> từ mẫu (ghép nguyên văn, không vẽ lại)
-                      </span>
-                    </label>
-                  )}
+                  Boolean(project.svgAssets?.locations?.[slugifyEntityId(selectedScene.locationKey)]?.svg) && (() => {
+                    const locAsset = project.svgAssets?.locations?.[slugifyEntityId(selectedScene.locationKey)];
+                    const effectiveLock = shouldHardLockLocation(selectedScene, locAsset, project.continuityMode || 'auto');
+                    return (
+                      <label className="flex items-center gap-1.5 text-[10px] text-[#15803d] bg-[#f0fdf4] border border-[#bbf7d0] rounded px-2 py-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={effectiveLock}
+                          onChange={(e) => updateSelectedScene({ lockLocationBg: e.target.checked })}
+                          className="accent-[#16a34a]"
+                        />
+                        <span>
+                          <strong>{effectiveLock ? 'Đang khóa cứng nền #bg/#mid' : 'Đang dùng nền tham chiếu mềm'}</strong>{' '}
+                          {selectedScene.lockLocationBg === undefined ? '(tự động)' : '(thủ công)'}
+                        </span>
+                      </label>
+                    );
+                  })()}
 
                 {Array.isArray(selectedScene.characterIds) &&
                   selectedScene.characterIds.some((cid) =>
                     Boolean(project.svgAssets?.characters?.[slugifyEntityId(cid)]?.svg)
-                  ) && (
-                    <label className="flex items-center gap-1.5 text-[10px] text-[#1d4ed8] bg-[#eff6ff] border border-[#bfdbfe] rounded px-2 py-1 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={selectedScene.lockCharacters !== false}
-                        onChange={(e) => updateSelectedScene({ lockCharacters: e.target.checked })}
-                        className="accent-[#2563eb]"
-                      />
-                      <span>
-                        <strong>Khóa cứng nhân vật</strong>{' '}từ mẫu (giữ y hệt dáng/áo/rig, chỉ đổi vị trí &amp; scale)
-                      </span>
-                    </label>
-                  )}
+                  ) && (() => {
+                    const mode = project.continuityMode || 'auto';
+
+                    const effectiveLock = selectedScene.characterIds.some((cid) =>
+                      shouldHardLockCharacter(
+                        selectedScene,
+                        project.svgAssets?.characters?.[slugifyEntityId(cid)],
+                        mode
+                      )
+                    );
+                    return (
+                      <div className="space-y-1.5">
+                        <label className="flex items-center gap-1.5 text-[10px] text-[#1d4ed8] bg-[#eff6ff] border border-[#bfdbfe] rounded px-2 py-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={effectiveLock}
+                            onChange={(e) => updateSelectedScene({ lockCharacters: e.target.checked })}
+                            className="accent-[#2563eb]"
+                          />
+                          <span><strong>{effectiveLock ? 'Đang khóa cứng nhân vật' : 'Đang tham chiếu mềm nhân vật'}</strong></span>
+                        </label>
+
+
+                      </div>
+                    );
+                  })()}
 
                 {/* Live transparency line: exact context sent to model */}
                 <div className="rounded bg-[#f8f9fb] border border-[#eef0f4] px-2 py-1.5 text-[10px] text-[#4b5563] leading-relaxed">
@@ -655,6 +934,31 @@ export default function VisualsTab({
                     ))}
                   </div>
                 )}
+
+                {selectedScene.svgQa && (
+                  <div
+                    className={`rounded-md px-2 py-1.5 text-[10px] border ${
+                      selectedScene.svgQa.passed
+                        ? 'bg-[#f0fdf4] border-[#bbf7d0] text-[#15803d]'
+                        : 'bg-[#fffbeb] border-[#fde68a] text-[#b45309]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 font-semibold">
+                      <span className="flex items-center gap-1">
+                        <ShieldCheck className="w-3 h-3 shrink-0" />
+                        QA {selectedScene.svgQa.passed ? 'ĐẠT' : 'LỆCH STYLE'} ·{' '}
+                        {Math.round(selectedScene.svgQa.score * 100)}%
+                        {selectedScene.svgQa.referenceUsed ? ' (có mẫu)' : ''}
+                      </span>
+                      <span className="font-normal opacity-80">
+                        ngưỡng {Math.round(selectedScene.svgQa.threshold * 100)}%
+                      </span>
+                    </div>
+                    {selectedScene.svgQa.reasons.length > 0 && (
+                      <p className="mt-1 opacity-90">{selectedScene.svgQa.reasons.join(' · ')}</p>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })()}
@@ -688,6 +992,102 @@ export default function VisualsTab({
                 className="studio-btn-secondary py-2 px-3 text-xs cursor-pointer"
               >
                 Vẽ hết ({batchCfg.svgScenesPerChunk} cảnh/chunk)
+              </button>
+            )}
+          </div>
+
+          {/* Single-scene fix/feedback prompt when redrawing an existing scene */}
+          {hasSvg && (
+            <div className="rounded-lg bg-[#fffbeb]/70 border border-[#fde68a] p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-semibold text-[#92400e]">
+                  Ghi chú lỗi cần sửa khi vẽ lại cảnh này
+                </label>
+                {(fixPrompts[selectedScene.id] || '').trim() && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFixPrompts((prev) => {
+                        const next = { ...prev };
+                        delete next[selectedScene.id];
+                        return next;
+                      })
+                    }
+                    className="text-[10px] text-[#b45309] hover:underline cursor-pointer"
+                  >
+                    Xóa ghi chú
+                  </button>
+                )}
+              </div>
+              <textarea
+                rows={2}
+                value={fixPrompts[selectedScene.id] || ''}
+                onChange={(e) =>
+                  setFixPrompts((prev) => ({ ...prev, [selectedScene.id]: e.target.value }))
+                }
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && busyId === null && !batchLoading) {
+                    e.preventDefault();
+                    void generateSvg(selectedScene, fixPrompts[selectedScene.id] || '');
+                  }
+                }}
+                placeholder="Vd: Mặt nhân vật bị tối quá, cho cửa sổ sáng hơn, tay phải cầm điện thoại rõ hơn, bỏ bóng đen bên trái..."
+                className="studio-input w-full p-2 text-[11px] leading-relaxed resize-y"
+              />
+              <label className="flex items-center gap-1.5 text-[10px] text-[#92400e] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sendCurrentSvgOnFix}
+                  onChange={(e) => setSendCurrentSvgOnFix(e.target.checked)}
+                  className="accent-[#d97706]"
+                />
+                <span>Gửi kèm SVG hiện tại làm bản gốc để sửa (giữ bố cục cũ)</span>
+              </label>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] text-[#92400e]/80">
+                  Mẹo: <kbd className="font-mono">Ctrl+Enter</kbd> để sửa &amp; vẽ lại ngay
+                </span>
+                <button
+                  type="button"
+                  disabled={busyId !== null || batchLoading || !(fixPrompts[selectedScene.id] || '').trim()}
+                  onClick={() => void generateSvg(selectedScene, fixPrompts[selectedScene.id] || '')}
+                  className="px-2.5 py-1 rounded-md bg-[#d97706] hover:bg-[#b45309] disabled:opacity-50 text-white text-[10px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  {busyId === selectedScene.id ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3 h-3" />
+                  )}
+                  Sửa &amp; vẽ lại
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Single-scene QA + Undo redraw row (batch "Chấm QA hết" lives on Timeline header) */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={!hasSvg || qaBusyId !== null || batchLoading}
+              onClick={() => runManualQa(selectedScene)}
+              className="studio-btn-secondary flex-1 py-1.5 px-2.5 text-[11px] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              title="Chấm lại style + mô tả cảnh đang chọn bằng Gemini Decision (0 output token)"
+            >
+              {qaBusyId === selectedScene.id ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2563eb]" />
+              ) : (
+                <ShieldCheck className="w-3.5 h-3.5 text-[#2563eb]" />
+              )}
+              Chấm QA cảnh này
+            </button>
+            {prevSvgBackup[selectedScene.id] && (
+              <button
+                type="button"
+                onClick={() => restorePrevSvg(selectedScene)}
+                className="studio-btn-secondary py-1.5 px-2.5 text-[11px] shrink-0 cursor-pointer"
+                title="Bản vẽ lại không ưng? Bấm để quay về bản SVG trước đó"
+              >
+                ↩ Bản trước
               </button>
             )}
           </div>
@@ -747,13 +1147,89 @@ export default function VisualsTab({
             </button>
             {hasSvg && (
               <button
-                onClick={() => updateSelectedScene({ svgCode: undefined })}
-                className="text-xs font-medium text-[#e11d48] hover:underline flex items-center gap-1 cursor-pointer"
+                type="button"
+                disabled={busyId !== null || batchLoading}
+                onClick={() =>
+                  updateSelectedScene({
+                    svgCode: undefined,
+                    svgQa: undefined,
+                    continuityWarnings: undefined,
+                    status: 'draft',
+                  })
+                }
+                className="text-xs font-medium text-[#e11d48] hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-45"
               >
-                <Trash2 className="w-3 h-3" /> Xóa SVG
+                <Trash2 className="w-3 h-3" /> Xóa SVG cảnh này
               </button>
             )}
           </div>
+
+          {(() => {
+            const svgCount = project.scenes.filter((s) => Boolean(s.svgCode?.trim())).length;
+            if (svgCount === 0) return null;
+            return (
+              <button
+                type="button"
+                disabled={busyId !== null || batchLoading}
+                onClick={() => {
+                  if (
+                    typeof window !== 'undefined' &&
+                    !window.confirm(
+                      `Xóa toàn bộ SVG của ${svgCount} cảnh để vẽ lại từ đầu?\n(Giữ nguyên kịch bản, giọng đọc, SVG mẫu tham chiếu và các mẫu dán tay.)`
+                    )
+                  ) {
+                    return;
+                  }
+                  onUpdateProject((p) => {
+                    const keepManualOnly = (
+                      rec?: Record<string, { sourceSceneId?: string } & Record<string, unknown>>
+                    ) => {
+                      if (!rec) return undefined;
+                      const entries = Object.entries(rec).filter(
+                        ([, v]) => v.sourceSceneId === 'manual'
+                      );
+                      return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+                    };
+                    return {
+                      ...p,
+                      svgAssets: p.svgAssets
+                        ? {
+                            ...p.svgAssets,
+                            characters: keepManualOnly(
+                              p.svgAssets.characters as never
+                            ) as typeof p.svgAssets.characters,
+                            locations: keepManualOnly(
+                              p.svgAssets.locations as never
+                            ) as typeof p.svgAssets.locations,
+                            props: keepManualOnly(
+                              p.svgAssets.props as never
+                            ) as typeof p.svgAssets.props,
+                            motionSignature: undefined,
+                          }
+                        : undefined,
+                      scenes: p.scenes.map((s) => ({
+                        ...s,
+                        svgCode: undefined,
+                        animTracks: undefined,
+                        sfxCues: undefined,
+                        svgQa: undefined,
+                        continuityWarnings: undefined,
+                        status: s.imageUrl ? s.status : 'draft',
+                        errorMessage: undefined,
+                      })),
+                    };
+                  });
+                  setPrevSvgBackup({});
+                  onNotify(`Đã xóa toàn bộ SVG của ${svgCount} cảnh (giữ nguyên mẫu dán tay).`);
+                }}
+                className="w-full py-1.5 text-xs rounded-lg border border-[#fecdd3] bg-[#fff1f2] text-[#be123c] hover:bg-[#ffe4e6] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
+                title="Xóa toàn bộ SVG của tất cả cảnh (giữ nguyên SVG mẫu tham chiếu & mẫu nhân vật dán tay)"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Xóa toàn bộ SVG ({svgCount} cảnh)
+              </button>
+            );
+          })()}
 
           {/* Clean 2x2 Motion & FX Grid */}
           <div className="studio-panel p-3.5 grid grid-cols-2 gap-3 text-xs">
@@ -867,8 +1343,118 @@ export default function VisualsTab({
           <div className="px-3.5 pb-3.5 pt-2.5 border-t border-[#e5e7eb] space-y-4 text-xs bg-white">
             {/* A. Curated Video Color Palettes */}
             <div className="space-y-2">
+              <div className="space-y-1.5 pb-2 border-b border-[#f1f3f6]">
+                <label className="text-[11px] font-semibold text-[#111827]">Phong cách vẽ (Art Style)</label>
+                <select
+                  value={project.artStyleId || 'ink-noir'}
+                  onChange={(e) => {
+                    const nextId = e.target.value as ArtStyleId;
+                    const preset = getArtStylePreset(nextId);
+                    const pal = getVideoColorPalette(preset.defaultPaletteId);
+                    onUpdateProject((p) => ({
+                      ...p,
+                      artStyleId: preset.id,
+                      styleBible: nextId === 'custom' ? p.styleBible : preset.defaultStyleBible,
+                      filmGrain: preset.defaultFilmGrain,
+                      colorPaletteId: nextId === 'custom' ? p.colorPaletteId : pal.id,
+                      subtitleColor: nextId === 'custom' ? p.subtitleColor : pal.subtitleColor,
+                      subtitleHighlightColor:
+                        nextId === 'custom' ? p.subtitleHighlightColor : pal.subtitleHighlightColor,
+                      subtitleStrokeColor:
+                        nextId === 'custom' ? p.subtitleStrokeColor : pal.subtitleStrokeColor,
+                      subtitleBgColor: nextId === 'custom' ? p.subtitleBgColor : pal.subtitleBgColor,
+                      scenes:
+                        nextId !== 'custom' && applyPaletteToScenes
+                          ? p.scenes.map((sc, idx) => ({
+                              ...sc,
+                              accentColor: pal.sceneAccents[idx % pal.sceneAccents.length],
+                            }))
+                          : p.scenes,
+                    }));
+                    onNotify(`Đã đổi phong cách sang "${preset.name}"${nextId === 'custom' ? '' : ` & bảng màu "${pal.name}"`}.`);
+                  }}
+                  className="studio-input w-full px-2.5 py-1.5 text-xs"
+                >
+                  {ART_STYLE_PRESETS.map((st) => (
+                    <option key={st.id} value={st.id}>
+                      {st.name} — {st.mood}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[10px] text-[#6b7280]">
+                  Áp dụng cho cả tạo kịch bản mới và vẽ SVG. Chọn &quot;Tự nhập&quot; để dùng mô tả riêng ở ô Khóa thiết kế bên dưới.
+                </p>
+              </div>
+
+              {/* Reference Style SVG Format (shared with Kịch tab) */}
+              <ReferenceSvgBox
+                project={project}
+                selectedScene={selectedScene}
+                defaultOpen={true}
+                onUpdateProject={onUpdateProject}
+                onNotify={onNotify}
+              />
+
+              {/* Gemini Decision Automated Style QA settings (buttons moved to top & Timeline bar) */}
+              <div className="rounded-lg border border-[#e5e7eb] bg-[#f8f9fb] p-2.5 space-y-2">
+                <label className="flex items-center gap-1.5 text-[11px] font-semibold text-[#111827] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(project.svgQaEnabled)}
+                    onChange={(e) =>
+                      onUpdateProject((p) => ({ ...p, svgQaEnabled: e.target.checked }))
+                    }
+                    className="accent-[#2563eb]"
+                  />
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#2563eb]" />
+                  Tự chấm khi vẽ xong (Gemini Decision)
+                </label>
+
+                <div className="grid grid-cols-2 gap-2 text-[10px]">
+                  <label className="space-y-1 text-[#4b5563]">
+                    <span className="flex items-center justify-between">
+                      <span>Ngưỡng giữ</span>
+                      <span className="font-mono font-semibold text-[#111827]">
+                        {Math.round((project.svgQaThreshold ?? 0.7) * 100)}%
+                      </span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={0.9}
+                      step={0.05}
+                      value={project.svgQaThreshold ?? 0.7}
+                      onChange={(e) =>
+                        onUpdateProject((p) => ({ ...p, svgQaThreshold: Number(e.target.value) }))
+                      }
+                      className="custom-slider w-full bg-[#e5e7eb]"
+                    />
+                  </label>
+                  <label className="space-y-1 text-[#4b5563]">
+                    <span>Tự retry khi lệch</span>
+                    <select
+                      value={project.svgQaMaxRetries ?? 0}
+                      onChange={(e) =>
+                        onUpdateProject((p) => ({ ...p, svgQaMaxRetries: Number(e.target.value) }))
+                      }
+                      className="studio-input w-full px-2 py-1 text-[10px]"
+                    >
+                      <option value={0}>0 · Chỉ tick duyệt (khuyên dùng)</option>
+                      <option value={1}>1 lần tự vẽ lại</option>
+                      <option value={2}>2 lần tự vẽ lại</option>
+                      <option value={3}>3 lần tự vẽ lại</option>
+                    </select>
+                  </label>
+                </div>
+                <p className="text-[10px] text-[#6b7280] leading-relaxed">
+                  Dùng <code>gemini-decision-2</code> (0 output token, ~256 input token/ảnh). Mặc định <strong>chỉ gắn tick ✓ / ! dưới từng cảnh</strong> để bạn bấm Play duyệt trước rồi tự vẽ lại cảnh nào cần sửa (khi bấm vẽ lại, lý do lỗi QA sẽ tự được gửi kèm).
+                </p>
+              </div>
+
               <div className="flex items-center justify-between gap-2">
-                <label className="text-[11px] font-semibold text-[#111827]">Bộ màu chủ đạo (8 bảng màu)</label>
+                <label className="text-[11px] font-semibold text-[#111827]">
+                  Bộ màu chủ đạo ({VIDEO_COLOR_PALETTES.length} bảng màu)
+                </label>
                 <label className="flex items-center gap-1.5 text-[10px] text-[#4b5563] cursor-pointer select-none">
                   <input
                     type="checkbox"
@@ -1124,6 +1710,8 @@ export default function VisualsTab({
               {/* Collapsible Smart Cast, Locations & Props Registry */}
               <CastRegistryPanel
                 project={project}
+                providerConfig={providerConfig}
+                modelId={project.canvasModel || modelItems[0]?.id}
                 onUpdateProject={onUpdateProject}
                 onNotify={onNotify}
               />

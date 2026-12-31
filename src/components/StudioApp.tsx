@@ -27,13 +27,18 @@ import {
   CheckCircle2,
   SlidersHorizontal,
   Upload,
+  Sun,
+  Moon,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   ACCENT_SWATCHES,
   ASPECT_DIMENSIONS,
   DEFAULT_PROVIDER_CONFIG,
   createSceneId,
+  getArtStylePreset,
   getTotalDuration,
+  getVideoColorPalette,
   SCENE_GAP_SEC,
   type AspectRatio,
   type LlmProviderConfig,
@@ -42,6 +47,7 @@ import {
 } from '@/types/project';
 import { createDefaultProject } from '@/lib/defaultProject';
 import { abortableSleep, runChunkedSvgGeneration } from '@/lib/svgBatchRunner';
+import { evaluateSvgWithGeminiDecision, renderSvgToPngBase64 } from '@/lib/svgRaster';
 import {
   getFallbackModelsForProvider,
   getProviderCacheKey,
@@ -54,12 +60,14 @@ import VoiceTab from '@/components/VoiceTab';
 import VisualsTab from '@/components/VisualsTab';
 import ExportTab from '@/components/ExportTab';
 import SettingsTab from '@/components/SettingsTab';
+import HomeHub, { type StarterTemplateId } from '@/components/HomeHub';
 
 const STORAGE_KEY = 'dorawave_video_projects_v2';
 const API_KEY_STORAGE = 'dorawave_custom_gemini_key';
 const PROVIDER_STORAGE = 'dorawave_llm_provider_v1';
 const ACCOUNT_MODELS_STORAGE = 'dorawave_account_models_v2';
 const TTS_PREFS_STORAGE = 'dorawave_tts_prefs_v1';
+const THEME_STORAGE = 'dorawave_theme_v1';
 
 type InspectorMode = 'story' | 'visuals' | 'voice' | 'export';
 
@@ -87,6 +95,8 @@ const RAIL_ITEMS: { id: InspectorMode; label: string; icon: typeof BookOpenText 
 export default function StudioApp() {
   const [projects, setProjects] = useState<StoryProject[]>(() => [createDefaultProject()]);
   const [activeId, setActiveId] = useState<string>('proj_demo_haidang');
+  const [activeView, setActiveView] = useState<'home' | 'studio'>('home');
+  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [inspectorMode, setInspectorMode] = useState<InspectorMode>('story');
   const [selectedSceneId, setSelectedSceneId] = useState<string>('');
   const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
@@ -106,6 +116,8 @@ export default function StudioApp() {
   const [exportStatus, setExportStatus] = useState('');
   const [autoRunning, setAutoRunning] = useState(false);
   const [autoStatus, setAutoStatus] = useState('');
+  const [qaAllRunning, setQaAllRunning] = useState(false);
+  const [qaAllProgress, setQaAllProgress] = useState('');
 
   const stopAutoRef = useRef(false);
   const autoAbortRef = useRef<AbortController | null>(null);
@@ -121,6 +133,29 @@ export default function StudioApp() {
     setToast({ msg, tone });
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToast(null), 3500);
+  }, []);
+
+  // Hydrate theme preference and keep <html data-theme="..."> synced
+  useEffect(() => {
+    try {
+      const savedTheme = localStorage.getItem(THEME_STORAGE);
+      if (savedTheme === 'light' || savedTheme === 'dark') {
+        setTheme(savedTheme);
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-theme', theme);
+    }
+    try {
+      localStorage.setItem(THEME_STORAGE, theme);
+    } catch {}
+  }, [theme]);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
   // Hydrate projects from unlimited disk storage (/api/projects), auto-migrating legacy localStorage once
@@ -166,6 +201,17 @@ export default function StudioApp() {
             )
           : list;
 
+      const urlParams =
+        typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      const requestedView = urlParams?.get('view') === 'studio' ? 'studio' : 'home';
+      const requestedProjectId = urlParams?.get('project') || '';
+
+      const selectInitialProject = (list: StoryProject[]) => {
+        const hit = requestedProjectId ? list.find((p) => p.id === requestedProjectId) : null;
+        setActiveId(hit ? hit.id : list[0].id);
+        setActiveView(requestedView);
+      };
+
       try {
         const res = await fetch('/api/projects');
         const data = await res.json();
@@ -174,7 +220,7 @@ export default function StudioApp() {
         if (!cancelled && diskProjects.length > 0) {
           const restored = applyTtsPrefs(diskProjects);
           setProjects(restored);
-          setActiveId(restored[0].id);
+          selectInitialProject(restored);
           diskReadyRef.current = true;
           hydratedRef.current = true;
           return;
@@ -193,7 +239,7 @@ export default function StudioApp() {
             }).catch(() => {});
             if (!cancelled) {
               setProjects(restored);
-              setActiveId(restored[0].id);
+              selectInitialProject(restored);
               notify(`Đã tự động chuyển ${restored.length} dự án sang lưu ổ cứng (data/projects)!`);
             }
           }
@@ -207,7 +253,7 @@ export default function StudioApp() {
             if (Array.isArray(parsed) && parsed.length > 0 && !cancelled) {
               const restored = applyTtsPrefs(parsed);
               setProjects(restored);
-              setActiveId(restored[0].id);
+              selectInitialProject(restored);
             }
           }
         } catch {}
@@ -575,15 +621,17 @@ export default function StudioApp() {
   // Scene mutations from timeline
   const addScene = () => {
     const idx = project.scenes.length;
+    const artStyle = getArtStylePreset(project.artStyleId);
+    const pal = getVideoColorPalette(project.colorPaletteId || artStyle.defaultPaletteId);
     const newScene: SceneItem = {
       id: createSceneId(),
       order: idx + 1,
       title: `Cảnh ${idx + 1}`,
       narration: 'Nhập lời đọc cho cảnh mới tại đây...',
       caption: 'Nhập phụ đề ngắn gọn tại đây...',
-      visualPrompt: 'Dark atmospheric manga illustration, dramatic rim lighting, no text',
+      visualPrompt: `${artStyle.fallbackVisualPromptPrefix}, no text`,
       cameraMotion: 'zoom-in',
-      accentColor: ACCENT_SWATCHES[idx % ACCENT_SWATCHES.length],
+      accentColor: pal.sceneAccents[idx % pal.sceneAccents.length] || ACCENT_SWATCHES[idx % ACCENT_SWATCHES.length],
       durationSec: 6,
       status: 'draft',
     };
@@ -609,6 +657,39 @@ export default function StudioApp() {
     }));
   };
 
+  const syncUrlView = useCallback((view: 'home' | 'studio', projId?: string) => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (view === 'studio' && projId) {
+      url.searchParams.set('view', 'studio');
+      url.searchParams.set('project', projId);
+    } else {
+      url.searchParams.delete('view');
+      url.searchParams.delete('project');
+    }
+    window.history.replaceState({}, '', url.toString());
+  }, []);
+
+  const openProjectInStudio = useCallback(
+    (id: string) => {
+      const target = projects.find((p) => p.id === id);
+      setActiveId(id);
+      setSelectedSceneId(target?.scenes[0]?.id || '');
+      setCurrentTime(0);
+      setIsPlaying(false);
+      setShowProjectsModal(false);
+      setActiveView('studio');
+      syncUrlView('studio', id);
+    },
+    [projects, syncUrlView]
+  );
+
+  const goHome = useCallback(() => {
+    setIsPlaying(false);
+    setActiveView('home');
+    syncUrlView('home');
+  }, [syncUrlView]);
+
   const createNewProject = () => {
     const id = `proj_${Date.now().toString(36)}`;
     const next: StoryProject = {
@@ -623,7 +704,148 @@ export default function StudioApp() {
     setCurrentTime(0);
     setIsPlaying(false);
     setShowProjectsModal(false);
+    setActiveView('studio');
+    syncUrlView('studio', id);
     notify('Đã tạo dự án mới.');
+  };
+
+  const createFromTemplate = (templateId: StarterTemplateId) => {
+    const id = `proj_${Date.now().toString(36)}`;
+    const base = createDefaultProject();
+    let next: StoryProject;
+    if (templateId === 'comedy-short') {
+      const style = getArtStylePreset('comedy-flat');
+      const pal = getVideoColorPalette(style.defaultPaletteId);
+      next = {
+        ...base,
+        id,
+        title: 'Truyện cười sáng màu',
+        artStyleId: style.id,
+        colorPaletteId: pal.id,
+        filmGrain: style.defaultFilmGrain,
+        subtitleColor: pal.subtitleColor,
+        subtitleHighlightColor: pal.subtitleHighlightColor,
+        subtitleStrokeColor: pal.subtitleStrokeColor,
+        subtitleBgColor: pal.subtitleBgColor,
+        ttsModel: 'edge-tts',
+        voiceStyle: 'Giọng tự nhiên, vui tươi, nhịp đọc nhanh vừa, rõ chữ.',
+        styleBible: style.defaultStyleBible,
+        scenes: [
+          {
+            id: createSceneId(),
+            order: 1,
+            title: 'Cảnh 1 · Mở màn vui',
+            narration: 'Nhập câu chuyện cười hoặc tình huống hài hước mở đầu tại đây...',
+            caption: 'Mở đầu hài hước...',
+            visualPrompt: `${style.fallbackVisualPromptPrefix}: sunny daytime street, cheerful expressive character, no text`,
+            cameraMotion: 'zoom-in',
+            weatherEffect: 'none',
+            accentColor: pal.sceneAccents[0],
+            durationSec: 6,
+            lockLocationBg: true,
+            lockCharacters: true,
+            status: 'draft',
+          },
+        ],
+        updatedAt: new Date().toISOString(),
+      };
+    } else if (templateId === 'noir-short') {
+      next = {
+        ...base,
+        id,
+        title: 'Truyện ngắn Ink-Noir',
+        artStyleId: 'ink-noir',
+        ttsModel: 'edge-tts',
+        styleBible:
+          'Phong cách Film-Noir / Dark Manga Ink-Noir: nét mực 2-3px sắc, dùng hatch/halftone, nhân vật rõ dáng có viền sáng mỏng tách nền, chừa 24% đáy tối cho phụ đề.',
+        svgAssets: {
+          cast: [
+            {
+              id: 'protagonist',
+              label: 'Nhân vật chính',
+              aliases: ['tôi', 'nhân vật chính'],
+              visualDesc: 'Áo khoác dài tối màu, cổ dựng, dáng rõ nét với viền sáng mỏng.',
+            },
+          ],
+          locationCatalog: [
+            {
+              id: 'main-room',
+              label: 'Căn phòng chính',
+              visualDesc: 'Cửa gỗ bên trái, cửa sổ mưa bên phải, đồng hồ tròn treo tường.',
+            },
+          ],
+        },
+        updatedAt: new Date().toISOString(),
+      };
+    } else if (templateId === 'long-series') {
+      next = {
+        ...base,
+        id,
+        title: `Series dài ${projects.length + 1}`,
+        ttsModel: 'edge-tts',
+        voiceStyle: 'Nam trầm ấm, điềm tĩnh, tốc độ chậm vừa, đều đặn như kể chuyện đêm khuya.',
+        scenes: [
+          {
+            id: createSceneId(),
+            order: 1,
+            title: 'Cảnh 1 · Mở màn',
+            narration: 'Nhập lời đọc mở đầu cho chương 1 tại đây...',
+            caption: 'Mở đầu chương 1...',
+            visualPrompt: 'Wide establishing shot in True Dark Manga Ink-Noir style...',
+            cameraMotion: 'zoom-in',
+            weatherEffect: 'rain',
+            accentColor: '#ffd45a',
+            durationSec: 6,
+            lockLocationBg: true,
+            lockCharacters: true,
+            status: 'draft',
+          },
+        ],
+        updatedAt: new Date().toISOString(),
+      };
+    } else {
+      next = {
+        ...base,
+        id,
+        title: `Dự án trống ${projects.length + 1}`,
+        ttsModel: 'edge-tts',
+        scenes: [
+          {
+            id: createSceneId(),
+            order: 1,
+            title: 'Cảnh 1',
+            narration: '',
+            caption: '',
+            visualPrompt: '',
+            cameraMotion: 'zoom-in',
+            accentColor: '#ffd45a',
+            durationSec: 5,
+            status: 'draft',
+          },
+        ],
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    setProjects((prev) => [next, ...prev]);
+    setActiveId(id);
+    setSelectedSceneId(next.scenes[0]?.id || '');
+    setCurrentTime(0);
+    setIsPlaying(false);
+    setActiveView('studio');
+    syncUrlView('studio', id);
+    notify(`Đã khởi tạo "${next.title}".`);
+  };
+
+  const duplicateProject = (source: StoryProject) => {
+    const id = `proj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+    const clone: StoryProject = {
+      ...JSON.parse(JSON.stringify(source)),
+      id,
+      title: `${source.title} (Bản sao)`,
+      updatedAt: new Date().toISOString(),
+    };
+    setProjects((prev) => [clone, ...prev]);
+    notify(`Đã nhân bản "${source.title}".`);
   };
 
   const exportProjectBackup = (target: StoryProject) => {
@@ -674,6 +896,8 @@ export default function StudioApp() {
       setCurrentTime(0);
       setIsPlaying(false);
       setShowProjectsModal(false);
+      setActiveView('studio');
+      syncUrlView('studio', restored.id);
       notify(`Đã khôi phục "${restored.title}" (${restored.scenes.length} cảnh).`);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Không đọc được file backup.', 'err');
@@ -727,6 +951,71 @@ export default function StudioApp() {
     canvasRef.current?.cancelExport();
   };
 
+  const runBatchQaAll = async () => {
+    const targets = project.scenes.filter((s) => Boolean(s.svgCode?.trim()));
+    if (targets.length === 0) {
+      notify('Chưa có cảnh SVG nào để chấm QA.', 'err');
+      return;
+    }
+    setQaAllRunning(true);
+    let passCount = 0;
+    let failCount = 0;
+    try {
+      const refPng = project.referenceSvg?.includes('<svg')
+        ? await renderSvgToPngBase64(project.referenceSvg, 512)
+        : '';
+      for (let i = 0; i < targets.length; i++) {
+        const sc = targets[i];
+        setQaAllProgress(`${i + 1}/${targets.length}`);
+        try {
+          const qa = await evaluateSvgWithGeminiDecision({
+            candidateSvg: sc.svgCode!,
+            referencePngBase64: refPng,
+            artStyleId: project.artStyleId || 'ink-noir',
+            colorPaletteId: project.colorPaletteId,
+            styleBible: project.styleBible || '',
+            title: sc.title,
+            narration: sc.narration,
+            visualPrompt: sc.visualPrompt || sc.narration,
+            threshold: project.svgQaThreshold ?? 0.7,
+          });
+          if (qa.passed) passCount++;
+          else failCount++;
+          updateActiveProject((p) => ({
+            ...p,
+            scenes: p.scenes.map((s) =>
+              s.id === sc.id
+                ? {
+                    ...s,
+                    svgQa: {
+                      passed: qa.passed,
+                      score: qa.score,
+                      threshold: qa.threshold,
+                      checks: qa.checks,
+                      reasons: qa.reasons,
+                      feedbackForRetry: qa.feedbackForRetry,
+                      modelUsed: qa.modelUsed,
+                      referenceUsed: qa.referenceUsed,
+                      checkedAt: qa.checkedAt,
+                    },
+                  }
+                : s
+            ),
+          }));
+        } catch {
+          failCount++;
+        }
+      }
+      notify(
+        `Chấm QA xong: ${passCount} đạt ✓ · ${failCount} cần xem lại (!).`,
+        failCount > 0 ? 'err' : 'ok'
+      );
+    } finally {
+      setQaAllRunning(false);
+      setQaAllProgress('');
+    }
+  };
+
   const stopAutoGenerateAll = () => {
     stopAutoRef.current = true;
     autoAbortRef.current?.abort();
@@ -768,7 +1057,14 @@ export default function StudioApp() {
         targetScenes: missingSvg,
         model: project.canvasModel || activeModelItems[0]?.id || 'gemini-3.8-flash',
         providerConfig,
+        artStyleId: project.artStyleId || 'ink-noir',
         styleBible: project.styleBible || '',
+        referenceSvg: project.referenceSvg,
+        svgQaEnabled: project.svgQaEnabled,
+        svgQaThreshold: project.svgQaThreshold,
+        svgQaMaxRetries: project.svgQaMaxRetries,
+        continuityMode: project.continuityMode || 'auto',
+        rigMotionMode: project.rigMotionMode || 'cutout',
         svgAssets: project.svgAssets,
         colorPaletteId: project.colorPaletteId,
         aspectRatio: project.aspectRatio,
@@ -800,6 +1096,7 @@ export default function StudioApp() {
                     sfxCues: payload.sfxCues ?? s.sfxCues,
                     ambience: payload.ambience || s.ambience,
                     continuityWarnings: payload.continuityWarnings,
+                    svgQa: payload.svgQa ?? s.svgQa,
                     status: 'ready',
                     errorMessage: undefined,
                   }
@@ -901,14 +1198,45 @@ export default function StudioApp() {
   const readyVisualCount = project.scenes.filter((s) => Boolean(s.svgCode || s.imageUrl)).length;
 
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#f3f4f6] text-[#111827]">
+    <>
+      {/* Shared hidden Backup file input (accessible from HomeHub & Projects modal) */}
+      <input
+        ref={importBackupRef}
+        type="file"
+        accept=".json"
+        onChange={handleImportProjectBackup}
+        className="hidden"
+      />
+
+      {activeView === 'home' ? (
+        <HomeHub
+          projects={projects}
+          activeProjectId={project.id}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          onOpenProject={openProjectInStudio}
+          onCreateNew={createNewProject}
+          onCreateFromTemplate={createFromTemplate}
+          onDuplicateProject={duplicateProject}
+          onExportBackup={exportProjectBackup}
+          onTriggerImportBackup={() => importBackupRef.current?.click()}
+          onDeleteProject={deleteProject}
+          onOpenSettings={() => setShowSettingsDrawer(true)}
+        />
+      ) : (
+        <div className="studio-themed h-screen w-screen flex flex-col overflow-hidden bg-[#f3f4f6] text-[#111827]">
       {/* 1. TOP STUDIO HEADER (52px, crisp Daylight Studio bar) */}
       <header className="h-[54px] shrink-0 bg-white border-b border-[#e5e7eb] px-4 flex items-center justify-between gap-3 z-20">
-        {/* Left: Brand + Project Switcher + Editable Title */}
+        {/* Left: Brand Home Button + Project Switcher + Editable Title */}
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
-          <div className="w-7 h-7 rounded-lg bg-[#18181b] text-white font-semibold text-sm flex items-center justify-center shrink-0 tracking-tight shadow-xs">
+          <button
+            type="button"
+            onClick={goHome}
+            title="Về Trang chủ Dorawave"
+            className="w-7 h-7 rounded-full bg-[#18181b] hover:bg-[#e11d48] text-[#f4f1ea] font-dora-display text-sm flex items-center justify-center shrink-0 shadow-xs transition-colors cursor-pointer"
+          >
             D
-          </div>
+          </button>
           <button
             onClick={() => setShowProjectsModal(true)}
             className="px-2 py-1 rounded-md text-xs font-medium text-[#4b5563] hover:text-[#111827] hover:bg-[#f3f4f6] flex items-center gap-1.5 transition cursor-pointer shrink-0"
@@ -945,6 +1273,14 @@ export default function StudioApp() {
 
         {/* Right: Active AI Pill + Auto-Pilot + Export */}
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={toggleTheme}
+            title={theme === 'dark' ? 'Chuyển sang Light Mode' : 'Chuyển sang Dark Mode'}
+            className="p-1.5 rounded-lg bg-[#f8f9fb] hover:bg-[#f1f3f6] border border-[#e5e7eb] text-[#374151] cursor-pointer transition"
+          >
+            {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-[#ffd45a]" /> : <Moon className="w-3.5 h-3.5" />}
+          </button>
           <button
             onClick={() => setShowSettingsDrawer(true)}
             className="px-3 py-1.5 rounded-lg bg-[#f8f9fb] hover:bg-[#f1f3f6] border border-[#e5e7eb] text-xs flex items-center gap-2 transition cursor-pointer max-w-[240px]"
@@ -1123,9 +1459,9 @@ export default function StudioApp() {
                 aria-label="Tua video"
                 className="custom-slider flex-1"
                 style={{
-                  background: `linear-gradient(to right, #2563eb ${
+                  background: `linear-gradient(to right, #3b82f6 ${
                     totalDuration > 0 ? (currentTime / totalDuration) * 100 : 0
-                  }%, #e5e7eb ${totalDuration > 0 ? (currentTime / totalDuration) * 100 : 0}%)`,
+                  }%, var(--studio-slider-track) ${totalDuration > 0 ? (currentTime / totalDuration) * 100 : 0}%)`,
                 }}
               />
               <span className="text-[11px] font-mono tabular-nums text-[#6b7280] w-9 shrink-0">
@@ -1328,6 +1664,24 @@ export default function StudioApp() {
           <span className="text-[11px] font-medium text-[#6b7280] shrink-0">
             Timeline · {project.scenes.length} cảnh
           </span>
+          <button
+            type="button"
+            disabled={
+              qaAllRunning ||
+              autoRunning ||
+              !project.scenes.some((s) => Boolean(s.svgCode?.trim()))
+            }
+            onClick={runBatchQaAll}
+            className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#cbd5e1] bg-white hover:bg-[#eff6ff] hover:border-[#3b82f6] text-[10px] font-semibold text-[#111827] hover:text-[#1d4ed8] transition cursor-pointer disabled:opacity-45"
+            title="Chấm QA toàn bộ cảnh có SVG bằng Gemini Decision và gắn tick ✓ / ! trên từng cảnh"
+          >
+            {qaAllRunning ? (
+              <Loader2 className="w-3 h-3 animate-spin text-[#2563eb]" />
+            ) : (
+              <ShieldCheck className="w-3 h-3 text-[#2563eb]" />
+            )}
+            {qaAllRunning ? `Đang chấm ${qaAllProgress}` : 'Chấm QA hết'}
+          </button>
           <div className="flex-1 relative flex items-center">
             <input
               type="range"
@@ -1338,9 +1692,9 @@ export default function StudioApp() {
               onChange={(e) => seekToTime(Number(e.target.value))}
               className="custom-slider w-full"
               style={{
-                background: `linear-gradient(to right, #2563eb ${
+                background: `linear-gradient(to right, #3b82f6 ${
                   (currentTime / Math.max(1, totalDuration)) * 100
-                }%, #e5e7eb ${(currentTime / Math.max(1, totalDuration)) * 100}%)`,
+                }%, var(--studio-slider-track) ${(currentTime / Math.max(1, totalDuration)) * 100}%)`,
               }}
             />
           </div>
@@ -1441,6 +1795,23 @@ export default function StudioApp() {
                     >
                       <Mic className="w-3.5 h-3.5" />
                     </span>
+                    {scene.svgQa && (
+                      <span
+                        title={
+                          scene.svgQa.passed
+                            ? `QA Đạt ${Math.round(scene.svgQa.score * 100)}%`
+                            : `QA Cần xem lại (${Math.round(scene.svgQa.score * 100)}%): ${scene.svgQa.reasons.join(' · ')}`
+                        }
+                        className={`inline-flex items-center gap-0.5 px-1 py-0.2 rounded text-[9px] font-mono font-semibold border ${
+                          scene.svgQa.passed
+                            ? 'bg-[#f0fdf4] border-[#bbf7d0] text-[#15803d]'
+                            : 'bg-[#fffbeb] border-[#fde68a] text-[#b45309]'
+                        }`}
+                      >
+                        {scene.svgQa.passed ? '✓' : '!'}
+                        {Math.round(scene.svgQa.score * 100)}
+                      </span>
+                    )}
                     {scene.status === 'error' && (
                       <span className="w-2 h-2 rounded-full bg-[#e11d48]" title={scene.errorMessage || 'Lỗi'} />
                     )}
@@ -1459,6 +1830,8 @@ export default function StudioApp() {
           </button>
         </div>
       </footer>
+        </div>
+      )}
 
       {/* 4. AI SETTINGS SLIDE-OVER DRAWER */}
       {showSettingsDrawer && (
@@ -1468,7 +1841,7 @@ export default function StudioApp() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl h-full bg-white border-l border-[#e5e7eb] shadow-2xl flex flex-col overflow-hidden"
+            className="studio-themed w-full max-w-xl h-full bg-white border-l border-[#e5e7eb] shadow-2xl flex flex-col overflow-hidden"
           >
             <div className="h-14 shrink-0 px-5 border-b border-[#e5e7eb] flex items-center justify-between">
               <div>
@@ -1513,18 +1886,11 @@ export default function StudioApp() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg bg-white border border-[#e5e7eb] rounded-2xl shadow-2xl overflow-hidden"
+            className="studio-themed w-full max-w-lg bg-white border border-[#e5e7eb] rounded-2xl shadow-2xl overflow-hidden"
           >
             <div className="px-5 py-4 border-b border-[#e5e7eb] flex items-center justify-between">
               <h2 className="text-sm font-semibold text-[#111827]">Dự án của bạn ({projects.length})</h2>
               <div className="flex items-center gap-2">
-                <input
-                  ref={importBackupRef}
-                  type="file"
-                  accept=".json"
-                  onChange={handleImportProjectBackup}
-                  className="hidden"
-                />
                 <button
                   onClick={() => importBackupRef.current?.click()}
                   className="studio-btn-secondary px-2.5 py-1.5 text-xs flex items-center gap-1 cursor-pointer"
@@ -1616,6 +1982,6 @@ export default function StudioApp() {
           {toast.msg}
         </div>
       )}
-    </div>
+    </>
   );
 }

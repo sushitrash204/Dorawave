@@ -2,6 +2,7 @@ import {
   ACCENT_SWATCHES,
   CAMERA_MOTION_OPTIONS,
   createSceneId,
+  getArtStylePreset,
   type EntityDefinition,
   type ProjectSvgAssets,
   type SceneItem,
@@ -63,7 +64,8 @@ function autoGroupByWords(units: string[], targetWords = 65): string[] {
  * 2. Falls back to single-line breaks (\n).
  * 3. Falls back to sentence splitting.
  */
-export function parsePlainTextToScenes(raw: string): SceneItem[] {
+export function parsePlainTextToScenes(raw: string, artStyleId?: string): SceneItem[] {
+  const artStyle = getArtStylePreset(artStyleId);
   const trimmed = raw.trim();
   if (!trimmed) return [];
 
@@ -105,7 +107,7 @@ export function parsePlainTextToScenes(raw: string): SceneItem[] {
       title,
       narration,
       caption: narration,
-      visualPrompt: `Minh họa tượng trưng SVG phong cách dark anime manga cho cảnh: ${narration.slice(0, 140)}`,
+      visualPrompt: `${artStyle.fallbackVisualPromptPrefix}: ${narration.slice(0, 140)}`,
       cameraMotion: CAMERA_MOTION_OPTIONS[index % 4].id,
       weatherEffect: 'none',
       accentColor: ACCENT_SWATCHES[index % ACCENT_SWATCHES.length],
@@ -131,8 +133,14 @@ function parseEntityDefs(raw: unknown): EntityDefinition[] | undefined {
       label: label || id,
       aliases: Array.isArray(obj.aliases)
         ? obj.aliases.map((a) => String(a || '').trim()).filter(Boolean)
-        : undefined,
-      visualDesc: String(obj.visualDesc ?? obj.description ?? '').trim(),
+        : [label.toLowerCase()].filter(Boolean),
+      visualDesc: [
+        String(obj.visualDesc ?? obj.description ?? '').trim(),
+        typeof obj.lighting === 'string' && obj.lighting.trim() ? `Lighting: ${obj.lighting.trim()}` : '',
+        typeof obj.atmosphere === 'string' && obj.atmosphere.trim() ? `Atmosphere: ${obj.atmosphere.trim()}` : '',
+      ]
+        .filter(Boolean)
+        .join('. '),
     });
   }
   return out.length > 0 ? out : undefined;
@@ -142,11 +150,17 @@ function parseEntityDefs(raw: unknown): EntityDefinition[] | undefined {
  * Parse externally imported JSON array or object { scenes: [...] } into SceneItem[].
  * Preserves optional `cast`, `locationCatalog`, `propCatalog`, and per-scene entity tags.
  */
-export function parseJsonToScenes(raw: string): {
+export function parseJsonToScenes(
+  raw: string,
+  artStyleId?: string
+): {
   title?: string;
+  styleBible?: string;
+  aspectRatio?: '9:16' | '16:9' | '1:1';
   scenes: SceneItem[];
   svgAssetsMeta?: Pick<ProjectSvgAssets, 'cast' | 'locationCatalog' | 'propCatalog'>;
 } {
+  const artStyle = getArtStylePreset(artStyleId);
   const parsed = JSON.parse(raw);
   const items = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.scenes) ? parsed.scenes : null;
   if (!items || items.length === 0) {
@@ -155,11 +169,16 @@ export function parseJsonToScenes(raw: string): {
 
   const scenes: SceneItem[] = items.map((item: Record<string, unknown>, index: number) => {
     const narration = String(item.narration ?? item.text ?? item.content ?? '').trim();
-    const title = String(item.title ?? `Cảnh ${index + 1}`).trim();
+    const sceneNo = typeof item.scene_id === 'number' || typeof item.scene_id === 'string' ? item.scene_id : index + 1;
+    const title = String(item.title ?? `Cảnh ${sceneNo}`).trim();
     const caption = String(item.caption ?? narration).trim();
-    const visualPrompt = String(
-      item.visualPrompt ?? item.prompt ?? `Dark cinematic manga illustration: ${narration.slice(0, 120)}`
-    ).trim();
+    const baseVisual = String(item.visualPrompt ?? item.visual_prompt ?? item.prompt ?? '').trim();
+    const extraAction = typeof item.action === 'string' && item.action.trim() ? `Action: ${item.action.trim()}` : '';
+    const extraLighting =
+      typeof item.lighting === 'string' && item.lighting.trim() ? `Lighting: ${item.lighting.trim()}` : '';
+    const visualPrompt =
+      [baseVisual, extraAction, extraLighting].filter(Boolean).join(' ') ||
+      `${artStyle.fallbackVisualPromptPrefix}: ${narration.slice(0, 120)}`;
     const motionRaw = String(item.cameraMotion ?? '');
     const validMotions = CAMERA_MOTION_OPTIONS.map((m) => m.id);
     const cameraMotion = validMotions.includes(motionRaw as SceneItem['cameraMotion'])
@@ -171,17 +190,30 @@ export function parseJsonToScenes(raw: string): {
     const actionRaw = String(item.subjectAction ?? 'idle');
     const validActions = ['idle', 'walk', 'run', 'tense', 'static'];
     const subjectAction = (validActions.includes(actionRaw) ? actionRaw : 'idle') as SceneItem['subjectAction'];
-    const durationNum = Number(item.durationSec);
+    const durationNum = Number(item.durationSec ?? item.duration);
     const durationSec = Number.isFinite(durationNum) && durationNum > 0 ? durationNum : estimateDurationSec(narration);
-    const characterIds = Array.isArray(item.characterIds)
-      ? Array.from(new Set(item.characterIds.map((x) => slugifyEntityId(String(x || ''))).filter(Boolean)))
+    const rawChars = Array.isArray(item.characterIds)
+      ? item.characterIds
+      : Array.isArray(item.characters)
+      ? item.characters
       : undefined;
-    const locationKey =
+    const characterIds = rawChars
+      ? Array.from(new Set(rawChars.map((x) => slugifyEntityId(String(x || ''))).filter(Boolean)))
+      : undefined;
+    const rawLoc =
       typeof item.locationKey === 'string' && item.locationKey.trim()
-        ? slugifyEntityId(item.locationKey)
+        ? item.locationKey
+        : typeof item.location === 'string' && item.location.trim()
+        ? item.location
         : undefined;
-    const propIds = Array.isArray(item.propIds)
-      ? Array.from(new Set(item.propIds.map((x) => slugifyEntityId(String(x || ''))).filter(Boolean)))
+    const locationKey = rawLoc ? slugifyEntityId(rawLoc) : undefined;
+    const rawProps = Array.isArray(item.propIds)
+      ? item.propIds
+      : Array.isArray(item.props)
+      ? item.props
+      : undefined;
+    const propIds = rawProps
+      ? Array.from(new Set(rawProps.map((x) => slugifyEntityId(String(x || ''))).filter(Boolean)))
       : undefined;
 
     return {
@@ -204,14 +236,33 @@ export function parseJsonToScenes(raw: string): {
     };
   });
 
-  const cast = !Array.isArray(parsed) ? parseEntityDefs(parsed?.cast) : undefined;
-  const locationCatalog = !Array.isArray(parsed) ? parseEntityDefs(parsed?.locationCatalog) : undefined;
-  const propCatalog = !Array.isArray(parsed) ? parseEntityDefs(parsed?.propCatalog) : undefined;
+  const projectMeta = !Array.isArray(parsed) && parsed?.project && typeof parsed.project === 'object'
+    ? (parsed.project as Record<string, unknown>)
+    : null;
+  const cast = !Array.isArray(parsed) ? parseEntityDefs(parsed?.cast ?? parsed?.characters) : undefined;
+  const locationCatalog = !Array.isArray(parsed)
+    ? parseEntityDefs(parsed?.locationCatalog ?? parsed?.locations)
+    : undefined;
+  const propCatalog = !Array.isArray(parsed) ? parseEntityDefs(parsed?.propCatalog ?? parsed?.props) : undefined;
   const svgAssetsMeta =
     cast || locationCatalog || propCatalog ? { cast, locationCatalog, propCatalog } : undefined;
+  const rawRatio = String(projectMeta?.aspect_ratio ?? projectMeta?.aspectRatio ?? parsed?.aspectRatio ?? '');
+  const aspectRatio =
+    rawRatio === '9:16' || rawRatio === '16:9' || rawRatio === '1:1' ? rawRatio : undefined;
+  const styleBible =
+    typeof projectMeta?.visual_style === 'string' && projectMeta.visual_style.trim()
+      ? projectMeta.visual_style.trim()
+      : typeof parsed?.styleBible === 'string' && parsed.styleBible.trim()
+      ? parsed.styleBible.trim()
+      : undefined;
 
   return {
-    title: !Array.isArray(parsed) && typeof parsed?.title === 'string' ? parsed.title : undefined,
+    title:
+      !Array.isArray(parsed) && typeof (parsed?.title ?? projectMeta?.title) === 'string'
+        ? String(parsed?.title ?? projectMeta?.title)
+        : undefined,
+    styleBible,
+    aspectRatio,
     scenes,
     svgAssetsMeta,
   };

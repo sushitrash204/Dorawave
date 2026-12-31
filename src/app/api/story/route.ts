@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { callUnifiedLlm } from '@/lib/llmProvider';
 import { resolveLlmProvider } from '@/lib/resolveProvider';
+import { getArtStylePreset, getVideoColorPalette } from '@/types/project';
 
 function extractJsonObject(raw: string): Record<string, unknown> {
   const cleaned = raw.replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
@@ -26,6 +27,13 @@ export async function POST(req: NextRequest) {
     }
 
     const mode: 'generate' | 'split' = body.mode === 'split' ? 'split' : 'generate';
+    const artStyle = getArtStylePreset(typeof body.artStyleId === 'string' ? body.artStyleId : undefined);
+    const palette = getVideoColorPalette(
+      typeof body.colorPaletteId === 'string' ? body.colorPaletteId : artStyle.defaultPaletteId
+    );
+    const styleBible = String(body.styleBible ?? '').trim();
+    const accentChoices = palette.sceneAccents.length > 0 ? palette.sceneAccents.join(' | ') : '#ffd45a | #e11d48 | #38bdf8 | #82b875 | #ef5d4c';
+    const styleNote = styleBible ? `\nPHONG CÁCH / STYLE BIBLE ĐÃ CHỌN: ${styleBible}` : '';
     const model = String(body.model ?? 'gemini-3.5-flash-lite').replace(/^models\//, '').trim() || 'gemini-3.5-flash-lite';
     const inputText = String(body.input ?? '').trim();
     const sceneCount = Math.max(1, Math.min(20, Number(body.sceneCount) || 5));
@@ -74,7 +82,7 @@ export async function POST(req: NextRequest) {
 
     const instruction =
       mode === 'split'
-        ? `Bạn là biên kịch video ngắn. Hãy chia câu chuyện tiếng Việt sau thành đúng ${sceneCount} cảnh mạch lạc cho video tỷ lệ ${aspectRatio}. Giữ sát nội dung gốc.${chunkNote}${catalogLockNote} Trả về DUY NHẤT 1 JSON object có dạng:
+        ? `Bạn là biên kịch video ngắn. Hãy chia câu chuyện tiếng Việt sau thành đúng ${sceneCount} cảnh mạch lạc cho video tỷ lệ ${aspectRatio}. Giữ sát nội dung gốc.${styleNote}${chunkNote}${catalogLockNote} Trả về DUY NHẤT 1 JSON object có dạng:
 {
   "title": "Tiêu đề tiếng Việt",
 ${entitySchemaExample}
@@ -83,19 +91,19 @@ ${entitySchemaExample}
       "title": "Tên cảnh 2-5 chữ",
       "narration": "Lời đọc tiếng Việt đầy đủ",
       "caption": "Phụ đề ngắn gọn",
-      "visualPrompt": "Mô tả cảnh tượng trưng chi tiết phong cách Dark Manga Ink-Noir",
+      "visualPrompt": "Mô tả cảnh chi tiết ${artStyle.storyPromptHint}",
       "characterIds": ["ascii-slug-co-mat-trong-canh"],
       "locationKey": "ascii-slug-dia-diem",
       "propIds": ["ascii-slug-dao-cu-neu-co"],
       "cameraMotion": "zoom-in | zoom-out | pan-left | pan-right | static",
       "weatherEffect": "none | rain | fog | embers | snow | stars",
-      "accentColor": "#ffd45a | #e11d48 | #38bdf8 | #82b875 | #ef5d4c",
+      "accentColor": "${accentChoices}",
       "durationSec": 10
     }
   ]
 }
 Lưu ý: nếu cảnh không có nhân vật (vd: POV hành lang trống, vật thể), đặt "characterIds": [].`
-        : `Bạn là biên kịch video kể chuyện tiếng Việt. Dựa trên ý tưởng sau, viết đúng ${sceneCount} cảnh hấp dẫn cho video tỷ lệ ${aspectRatio}.${chunkNote}${catalogLockNote} Trả về DUY NHẤT 1 JSON object có dạng:
+        : `Bạn là biên kịch video kể chuyện tiếng Việt. Dựa trên ý tưởng sau, viết đúng ${sceneCount} cảnh hấp dẫn cho video tỷ lệ ${aspectRatio}.${styleNote}${chunkNote}${catalogLockNote} Trả về DUY NHẤT 1 JSON object có dạng:
 {
   "title": "Tiêu đề tiếng Việt",
 ${entitySchemaExample}
@@ -104,13 +112,13 @@ ${entitySchemaExample}
       "title": "Tên cảnh 2-5 chữ",
       "narration": "Lời đọc tiếng Việt truyền cảm 2-3 câu",
       "caption": "Phụ đề ngắn gọn 10-20 chữ",
-      "visualPrompt": "Mô tả cảnh tượng trưng chi tiết phong cách Dark Manga Ink-Noir",
+      "visualPrompt": "Mô tả cảnh chi tiết ${artStyle.storyPromptHint}",
       "characterIds": ["ascii-slug-co-mat-trong-canh"],
       "locationKey": "ascii-slug-dia-diem",
       "propIds": ["ascii-slug-dao-cu-neu-co"],
       "cameraMotion": "zoom-in | zoom-out | pan-left | pan-right | static",
       "weatherEffect": "none | rain | fog | embers | snow | stars",
-      "accentColor": "#ffd45a | #e11d48 | #38bdf8 | #82b875 | #ef5d4c",
+      "accentColor": "${accentChoices}",
       "durationSec": 10
     }
   ]

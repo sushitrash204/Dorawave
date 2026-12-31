@@ -40,6 +40,7 @@ import {
   getProviderDisplayLabel,
   type AccountModelItem,
 } from '@/lib/modelCatalog';
+import GeminiKeyPoolPanel from '@/components/GeminiKeyPoolPanel';
 
 interface ChatGptAuthStatus {
   connected: boolean;
@@ -1631,6 +1632,12 @@ export default function SettingsTab({
                   onChange={(e) => onChangeProvider({ ...providerConfig, apiKey: e.target.value })}
                   placeholder={serverKeys.gemini ? 'Để trống dùng .env.local hoặc dán key khác...' : 'Dán Gemini API Key (AIzaSy...)'}
                   className="studio-input w-full px-3 py-2 text-xs"
+                />
+                <GeminiKeyPoolPanel
+                  onNotify={onNotify}
+                  onCountChange={(count) =>
+                    setServerKeys((prev) => ({ ...prev, gemini: count > 0 }))
+                  }
                 />
               </div>
             )}

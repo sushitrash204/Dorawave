@@ -2,6 +2,7 @@ import {
   getVideoColorPalette,
   resolveBatchConfig,
   type AspectRatio,
+  type ContinuityLockMode,
   type LlmProviderConfig,
   type ProjectSvgAssets,
   type SceneItem,
@@ -10,8 +11,13 @@ import {
   buildSmartContinuityContext,
   cloneSvgAssets,
   harvestSceneAssets,
+  resolveCharacterRigSvgForScene,
   resolveSceneEntitiesSafe,
+  shouldHardLockCharacter,
+  shouldHardLockLocation,
+  slugifyEntityId,
 } from '@/lib/svgContinuity';
+import { evaluateSvgWithGeminiDecision, renderSvgToPngBase64 } from '@/lib/svgRaster';
 
 export interface SvgBatchRunResult {
   okCount: number;
@@ -24,7 +30,14 @@ export interface RunSvgBatchOptions {
   targetScenes: SceneItem[];
   model: string;
   providerConfig: LlmProviderConfig;
+  artStyleId?: string;
   styleBible: string;
+  referenceSvg?: string;
+  svgQaEnabled?: boolean;
+  svgQaThreshold?: number;
+  svgQaMaxRetries?: number;
+  continuityMode?: ContinuityLockMode;
+  rigMotionMode?: 'cutout' | 'articulated';
   svgAssets?: ProjectSvgAssets;
   colorPaletteId?: string;
   aspectRatio: AspectRatio;
@@ -42,6 +55,7 @@ export interface RunSvgBatchOptions {
       sfxCues?: SceneItem['sfxCues'];
       ambience?: SceneItem['ambience'];
       continuityWarnings?: string[];
+      svgQa?: SceneItem['svgQa'];
       modelUsed?: string;
     }
   ) => void;
@@ -87,7 +101,8 @@ async function generateSingleSceneRequest(
   sc: SceneItem,
   opts: RunSvgBatchOptions,
   workingAssets: ProjectSvgAssets,
-  maxOutputTokens: number
+  maxOutputTokens: number,
+  qaFeedback?: string
 ): Promise<{
   ok: boolean;
   aborted?: boolean;
@@ -118,25 +133,44 @@ async function generateSingleSceneRequest(
         title: sc.title,
         narration: sc.narration,
         visualPrompt: sc.visualPrompt || sc.narration,
+        artStyleId: opts.artStyleId,
+        rigMotionMode: opts.rigMotionMode || 'cutout',
         styleBible: opts.styleBible,
+        referenceSvg: opts.referenceSvg || undefined,
+        qaFeedback: qaFeedback || undefined,
         storyOutline: buildStoryOutline(opts.allScenes),
         palette: { name: pal.name, bgColor: pal.bgColor, frameColor: pal.frameColor },
         prevSceneSummary: buildPrevSummary(opts.allScenes, sc.id),
         characterIds: Array.isArray(sc.characterIds) ? resolved.characterIds : undefined,
         locationKey: resolved.locationKey,
         lockedLocationSvg:
-          sc.lockLocationBg !== false && resolved.locationKey
-            ? workingAssets.locations?.[resolved.locationKey]?.svg || undefined
+          resolved.locationKey &&
+          shouldHardLockLocation(
+            sc,
+            workingAssets.locations?.[resolved.locationKey],
+            opts.continuityMode || 'auto'
+          )
+            ? workingAssets.locations![resolved.locationKey].svg
             : undefined,
-        lockedCharacterSvgs:
-          sc.lockCharacters !== false
-            ? (() => {
-                const entries = resolved.characterIds
-                  .filter((cid) => Boolean(workingAssets.characters?.[cid]?.svg))
-                  .map((cid) => [cid, workingAssets.characters![cid].svg]);
-                return entries.length > 0 ? Object.fromEntries(entries) : undefined;
-              })()
-            : undefined,
+        lockedCharacterSvgs: (() => {
+          const entries = resolved.characterIds
+            .filter((cid) =>
+              shouldHardLockCharacter(
+                sc,
+                workingAssets.characters?.[cid],
+                opts.continuityMode || 'auto'
+              )
+            )
+            .map((cid) => [
+              cid,
+              resolveCharacterRigSvgForScene(
+                sc,
+                workingAssets.characters![cid],
+                workingAssets.cast?.find((c) => slugifyEntityId(c.id) === cid)
+              ).svg,
+            ]);
+          return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+        })(),
         propIds: resolved.propIds.length > 0 ? resolved.propIds : undefined,
         continuityContext,
         accentColor: sc.accentColor,
@@ -174,6 +208,114 @@ export async function runChunkedSvgGeneration(opts: RunSvgBatchOptions): Promise
   let okCount = 0;
   const totalCount = opts.targetScenes.length;
   let workingAssets = cloneSvgAssets(opts.svgAssets);
+  const qaEnabled = Boolean(opts.svgQaEnabled);
+  const qaThreshold = opts.svgQaThreshold ?? 0.7;
+  const qaMaxRetries = Math.max(0, Math.min(3, opts.svgQaMaxRetries ?? 0));
+  const referencePngBase64 =
+    qaEnabled && opts.referenceSvg?.trim()
+      ? await renderSvgToPngBase64(opts.referenceSvg, 512)
+      : '';
+
+  const runQaGateForScene = async (
+    sc: SceneItem,
+    initialResult: {
+      svg: string;
+      animTracks?: SceneItem['animTracks'];
+      sfxCues?: SceneItem['sfxCues'];
+      ambience?: SceneItem['ambience'];
+      continuityWarnings?: string[];
+      modelUsed?: string;
+    }
+  ): Promise<{
+    svg: string;
+    animTracks?: SceneItem['animTracks'];
+    sfxCues?: SceneItem['sfxCues'];
+    ambience?: SceneItem['ambience'];
+    continuityWarnings?: string[];
+    svgQa?: SceneItem['svgQa'];
+    modelUsed?: string;
+  }> => {
+    if (!qaEnabled || isStopped(opts)) return initialResult;
+
+    let best = initialResult;
+    let bestQa: SceneItem['svgQa'] | undefined;
+    let bestScore = -1;
+    let current = initialResult;
+
+    for (let qaAttempt = 0; qaAttempt <= qaMaxRetries; qaAttempt++) {
+      if (isStopped(opts)) break;
+      opts.onStatus(`${prefix}QA "${sc.title}"${qaAttempt > 0 ? ` (lần ${qaAttempt + 1})` : ''}...`);
+      try {
+        const qa = await evaluateSvgWithGeminiDecision({
+          candidateSvg: current.svg,
+          referencePngBase64,
+          artStyleId: opts.artStyleId,
+          colorPaletteId: opts.colorPaletteId,
+          styleBible: opts.styleBible,
+          title: sc.title,
+          narration: sc.narration,
+          visualPrompt: sc.visualPrompt || sc.narration,
+          threshold: qaThreshold,
+          abortSignal: opts.abortSignal,
+        });
+        if (qa.score > bestScore) {
+          best = current;
+          bestQa = {
+            passed: qa.passed,
+            score: qa.score,
+            threshold: qa.threshold,
+            checks: qa.checks,
+            reasons: qa.reasons,
+            feedbackForRetry: qa.feedbackForRetry,
+            modelUsed: qa.modelUsed,
+            referenceUsed: qa.referenceUsed,
+            checkedAt: qa.checkedAt,
+          };
+          bestScore = qa.score;
+        }
+        if (qa.passed) {
+          opts.onStatus(`${prefix}QA ĐẠT "${sc.title}" (${Math.round(qa.score * 100)}%)`);
+          return { ...current, svgQa: bestQa };
+        }
+        if (qaAttempt >= qaMaxRetries || isStopped(opts)) {
+          opts.onStatus(
+            `${prefix}QA giữ bản tốt nhất "${sc.title}" (${Math.round(bestScore * 100)}%)`
+          );
+          return { ...best, svgQa: bestQa };
+        }
+        const failReason = qa.reasons.slice(0, 2).join(', ') || 'lệch phong cách';
+        opts.onStatus(
+          `${prefix}QA ${Math.round(qa.score * 100)}% (${failReason}) → vẽ lại "${sc.title}"...`
+        );
+        const retryRes = await generateSingleSceneRequest(
+          sc,
+          opts,
+          workingAssets,
+          cfg.maxOutputTokens,
+          qa.feedbackForRetry
+        );
+        if (retryRes.aborted || isStopped(opts) || !retryRes.ok || !retryRes.svg) {
+          break;
+        }
+        current = {
+          svg: retryRes.svg,
+          animTracks: retryRes.animTracks,
+          sfxCues: retryRes.sfxCues,
+          ambience: retryRes.ambience,
+          continuityWarnings: retryRes.continuityWarnings,
+          modelUsed: retryRes.modelUsed,
+        };
+      } catch (err) {
+        if ((err instanceof Error && err.name === 'AbortError') || isStopped(opts)) break;
+        opts.onStatus(
+          `${prefix}Bỏ qua QA "${sc.title}": ${err instanceof Error ? err.message.slice(0, 80) : 'lỗi'}`
+        );
+        break;
+      }
+    }
+
+    return { ...best, svgQa: bestQa };
+  };
 
   // Pre-warm workingAssets from any previously drawn scenes (never overwrites pinned/existing assets)
   for (const existingSc of opts.allScenes) {
@@ -189,10 +331,21 @@ export async function runChunkedSvgGeneration(opts: RunSvgBatchOptions): Promise
   let buf: SceneItem[] = [];
   for (const sc of opts.targetScenes) {
     const resolved = resolveSceneEntitiesSafe(sc, workingAssets);
-    const hasLockedLoc =
-      sc.lockLocationBg !== false && Boolean(resolved.locationKey && workingAssets.locations?.[resolved.locationKey]?.svg);
-    const hasLockedChar =
-      sc.lockCharacters !== false && resolved.characterIds.some((cid) => Boolean(workingAssets.characters?.[cid]?.svg));
+    const hasLockedLoc = Boolean(
+      resolved.locationKey &&
+        shouldHardLockLocation(
+          sc,
+          workingAssets.locations?.[resolved.locationKey],
+          opts.continuityMode || 'auto'
+        )
+    );
+    const hasLockedChar = resolved.characterIds.some((cid) =>
+      shouldHardLockCharacter(
+        sc,
+        workingAssets.characters?.[cid],
+        opts.continuityMode || 'auto'
+      )
+    );
     if (hasLockedLoc || hasLockedChar) {
       if (buf.length > 0) {
         chunks.push(buf);
@@ -265,8 +418,7 @@ export async function runChunkedSvgGeneration(opts: RunSvgBatchOptions): Promise
         const res = await generateSingleSceneRequest(sc, opts, workingAssets, cfg.maxOutputTokens);
         if (res.aborted || isStopped(opts)) break;
         if (res.ok && res.svg) {
-          commitHarvest(sc, { svg: res.svg, animTracks: res.animTracks, ambience: res.ambience });
-          opts.onSceneSuccess(sc.id, {
+          const finalRes = await runQaGateForScene(sc, {
             svg: res.svg,
             animTracks: res.animTracks,
             sfxCues: res.sfxCues,
@@ -274,6 +426,8 @@ export async function runChunkedSvgGeneration(opts: RunSvgBatchOptions): Promise
             continuityWarnings: res.continuityWarnings,
             modelUsed: res.modelUsed,
           });
+          commitHarvest(sc, { svg: finalRes.svg, animTracks: finalRes.animTracks, ambience: finalRes.ambience });
+          opts.onSceneSuccess(sc.id, finalRes);
           okCount++;
           succeeded = true;
           break;
@@ -320,7 +474,10 @@ export async function runChunkedSvgGeneration(opts: RunSvgBatchOptions): Promise
             body: JSON.stringify({
               model: opts.model,
               provider: opts.providerConfig,
+              artStyleId: opts.artStyleId,
+              rigMotionMode: opts.rigMotionMode || 'cutout',
               styleBible: opts.styleBible,
+              referenceSvg: opts.referenceSvg || undefined,
               storyOutline: buildStoryOutline(opts.allScenes),
               palette: { name: pal.name, bgColor: pal.bgColor, frameColor: pal.frameColor },
               prevSceneSummary: buildPrevSummary(opts.allScenes, chunk[0].id),
@@ -360,21 +517,23 @@ export async function runChunkedSvgGeneration(opts: RunSvgBatchOptions): Promise
           }>) {
             if (item.ok && item.svg) {
               const targetSc = chunk.find((c) => c.id === item.id);
-              if (targetSc) {
-                commitHarvest(targetSc, {
-                  svg: item.svg,
-                  animTracks: Array.isArray(item.animTracks) ? item.animTracks : undefined,
-                  ambience: item.ambience,
-                });
-              }
-              opts.onSceneSuccess(item.id, {
+              const rawCandidate = {
                 svg: item.svg,
                 animTracks: Array.isArray(item.animTracks) ? item.animTracks : undefined,
                 sfxCues: Array.isArray(item.sfxCues) ? item.sfxCues : undefined,
                 ambience: item.ambience,
                 continuityWarnings: Array.isArray(item.continuityWarnings) ? item.continuityWarnings : undefined,
                 modelUsed: data.modelUsed,
-              });
+              };
+              const finalRes = targetSc ? await runQaGateForScene(targetSc, rawCandidate) : rawCandidate;
+              if (targetSc) {
+                commitHarvest(targetSc, {
+                  svg: finalRes.svg,
+                  animTracks: finalRes.animTracks,
+                  ambience: finalRes.ambience,
+                });
+              }
+              opts.onSceneSuccess(item.id, finalRes);
               doneIds.add(item.id);
               okCount++;
             }
@@ -404,8 +563,7 @@ export async function runChunkedSvgGeneration(opts: RunSvgBatchOptions): Promise
             const single = await generateSingleSceneRequest(sc, opts, workingAssets, cfg.maxOutputTokens);
             if (single.aborted || isStopped(opts)) break;
             if (single.ok && single.svg) {
-              commitHarvest(sc, { svg: single.svg, animTracks: single.animTracks, ambience: single.ambience });
-              opts.onSceneSuccess(sc.id, {
+              const finalRes = await runQaGateForScene(sc, {
                 svg: single.svg,
                 animTracks: single.animTracks,
                 sfxCues: single.sfxCues,
@@ -413,6 +571,8 @@ export async function runChunkedSvgGeneration(opts: RunSvgBatchOptions): Promise
                 continuityWarnings: single.continuityWarnings,
                 modelUsed: single.modelUsed,
               });
+              commitHarvest(sc, { svg: finalRes.svg, animTracks: finalRes.animTracks, ambience: finalRes.ambience });
+              opts.onSceneSuccess(sc.id, finalRes);
               okCount++;
             } else {
               opts.onSceneError(sc.id, single.error || batchError || 'Không tạo được SVG.');

@@ -362,7 +362,242 @@ export const VIDEO_COLOR_PALETTES: VideoColorPalette[] = [
     subtitleStrokeColor: '#180814',
     subtitleBgColor: '#24101f',
   },
+  {
+    id: 'sunny-comedy',
+    name: 'Nắng Vàng Vui Tươi',
+    mood: 'Truyện cười · Hoạt hình',
+    bgColor: '#fffdf5',
+    frameColor: '#1f2937',
+    sceneAccents: ['#f59e0b', '#ef4444', '#0ea5e9', '#10b981'],
+    subtitleColor: '#ffffff',
+    subtitleHighlightColor: '#fde047',
+    subtitleStrokeColor: '#1f2937',
+    subtitleBgColor: '#1f2937',
+  },
+  {
+    id: 'dora-sky',
+    name: 'Xanh Doraemon',
+    mood: 'Học đường · Gia đình',
+    bgColor: '#eef6ff',
+    frameColor: '#1e3a8a',
+    sceneAccents: ['#2563eb', '#f59e0b', '#ef4444', '#38bdf8'],
+    subtitleColor: '#ffffff',
+    subtitleHighlightColor: '#fde047',
+    subtitleStrokeColor: '#1e293b',
+    subtitleBgColor: '#1e293b',
+  },
+  {
+    id: 'pastel-sunset',
+    name: 'Hoàng Hôn Pastel',
+    mood: 'Anime ấm · Đời thường',
+    bgColor: '#fff5f7',
+    frameColor: '#4a2545',
+    sceneAccents: ['#fb7185', '#fb923c', '#c084fc', '#facc15'],
+    subtitleColor: '#fff7ed',
+    subtitleHighlightColor: '#fda4af',
+    subtitleStrokeColor: '#4a2545',
+    subtitleBgColor: '#3b1d36',
+  },
+  {
+    id: 'warm-parchment',
+    name: 'Giấy Màu Nước',
+    mood: 'Nhẹ nhàng · Cổ tích',
+    bgColor: '#f7f2e7',
+    frameColor: '#4a3b2c',
+    sceneAccents: ['#c27849', '#6d9b78', '#5b8fb9', '#d9a441'],
+    subtitleColor: '#fffdf8',
+    subtitleHighlightColor: '#f5d08a',
+    subtitleStrokeColor: '#3e3124',
+    subtitleBgColor: '#3e3124',
+  },
 ];
+
+export type ArtStyleId =
+  | 'ink-noir'
+  | 'minimal-dark-paper'
+  | 'comedy-flat'
+  | 'doraemon-comic'
+  | 'anime-warm'
+  | 'watercolor'
+  | 'custom';
+
+export interface ArtStylePreset {
+  id: ArtStyleId;
+  name: string;
+  mood: string;
+  isDark: boolean;
+  defaultPaletteId: string;
+  defaultFilmGrain: boolean;
+  defaultStyleBible: string;
+  storyPromptHint: string;
+  svgPersona: string;
+  svgArtDirection: string;
+  svgTextureHint: string;
+  svgFaceHint: string;
+  svgBottomZoneHint: string;
+  fallbackVisualPromptPrefix: string;
+}
+
+export const ART_STYLE_PRESETS: ArtStylePreset[] = [
+  {
+    id: 'ink-noir',
+    name: 'Dark Manga Ink-Noir',
+    mood: 'Kinh dị · Trinh thám · Bí ẩn',
+    isDark: true,
+    defaultPaletteId: 'dark-manga-gold',
+    defaultFilmGrain: true,
+    defaultStyleBible:
+      'Phong cách Film-Noir / Dark Manga Ink-Noir: nét mực 2-3px sắc, dùng hatch/halftone, nhân vật rõ dáng có viền sáng mỏng tách nền, chừa 24% đáy tối cho phụ đề.',
+    storyPromptHint: 'phong cách Dark Manga Ink-Noir tương phản cao, ánh sáng kịch tính',
+    svgPersona: 'You are a master Dark-Manga Motion Comic Director & Technical SVG Rigging Artist.',
+    svgArtDirection:
+      'Same master Dark Manga / Film-Noir artist, crisp ink stroke weight (2-3px), strong silhouettes and dramatic lighting across EVERY scene.',
+    svgTextureHint: `- SHARED PRE-LOADED MANGA TEXTURES (ALREADY INJECTED — USE THEM DIRECTLY without redefining!):
+  * url(#dw-hatch) — diagonal ink hatching for shadows & coats
+  * url(#dw-cross) — dense cross-hatching for deep noir walls & corners
+  * url(#dw-halftone) — manga screentone dots for midtones & skies
+  * url(#dw-brick) — dark brick wall texture
+  * url(#dw-wood) — dark wood grain for tables, doors & floors
+  * url(#dw-red-cone), url(#dw-warm-cone), url(#dw-cold-glow) — volumetric radial light cones/glows`,
+    svgFaceHint:
+      'Otherwise, use clean manga anatomy with crisp 2-3px ink edges and subtle rim-light.',
+    svgBottomZoneHint: 'Keep bottom 24% dark for subtitles.',
+    fallbackVisualPromptPrefix: 'Dark cinematic manga illustration',
+  },
+  {
+    id: 'minimal-dark-paper',
+    name: 'Giấy Đen Tối Giản (Viền mảnh)',
+    mood: 'Kinh dị · Tối giản · Mắt quầng thâm',
+    isDark: true,
+    defaultPaletteId: 'dark-manga-gold',
+    defaultFilmGrain: true,
+    defaultStyleBible:
+      'Phong cách Minimalist Dark Paper Cut-Out: nền đen xám mờ (#121316) phủ film grain, mọi vật thể & nội thất là hình học tối giản phẳng có viền mảnh màu kem/trắng xám (#c8c2b4, 3-4px), mảng màu xám/taupe dịu (#1b1d21, #6f6e68, #9a9388, #b4aea4), 1 nón sáng vàng mờ chiếu từ trần xuống. Nhân vật đầu tròn tối giản, tóc đen viền mảnh, mắt to tròn có quầng thâm đậm, mũi nét nhỏ. Không vẽ hatch/cross rườm rà.',
+    storyPromptHint:
+      'phong cách hoạt hình kinh dị tối giản nền đen nhám, viền mảnh màu kem, mảng xám phẳng, nón đèn vàng mờ',
+    svgPersona:
+      'You are a Minimalist Dark-Paper Cut-Out Horror Director & Technical SVG Artist (clean geometric vector aesthetic).',
+    svgArtDirection:
+      'EXTREMELY CLEAN minimalist flat geometric shapes on matte charcoal (#121316-#1b1d21). Outline EVERY major object, wall panel, door, bed, wardrobe, and character with a crisp uniform thin cream/off-white stroke (#c8c2b4, stroke-width 3-4). Fill shapes with muted flat grey/taupe/beige tones (#1a1b1f, #2c2e33, #6f6e68, #9a9388, #b4aea4). Keep compositions uncluttered, symmetrical, and eerie — NO complex anatomy, NO photorealism, NO messy jagged paths.',
+    svgTextureHint: `- MINIMALIST LIGHTING & TEXTURE RULES:
+  * DO NOT use heavy dw-hatch, dw-cross, or dense comic screentones — keep fills CLEAN and FLAT! (Dorawave automatically adds authentic live film grain over the canvas.)
+  * Use 1 simple flat semi-transparent triangular/trapezoidal ceiling light cone (linearGradient warm charcoal #4e4635 -> #2a2721 at low opacity, or subtle url(#dw-warm-cone) / url(#dw-cold-glow)) to spotlight the subject.
+  * Represent furniture as clean crisp rectangles/rounded-rects with tiny round knobs/peephole dots (#e6e1d4).`,
+    svgFaceHint:
+      'Draw the character with a simple rounded oval head (#9a9388 fill, #dcd6c9 3.5px stroke), short dark hair silhouette (#151619 fill, #e2ddd0 thin outline), big simple circular/oval staring eyes with dark under-eye circles (#32312e), tiny minimal nose line, and expressive simple mouth stroke (uneasy smile, straight tense line, or small O shock).',
+    svgBottomZoneHint: 'Keep bottom 22% calm, dark, and uncluttered for readable subtitles.',
+    fallbackVisualPromptPrefix: 'Minimalist dark paper cut-out horror illustration, thin cream outlines',
+  },
+  {
+    id: 'comedy-flat',
+    name: 'Hoạt hình / Truyện cười sáng màu',
+    mood: 'Hài hước · Vui tươi · Nhẹ nhàng',
+    isDark: false,
+    defaultPaletteId: 'sunny-comedy',
+    defaultFilmGrain: false,
+    defaultStyleBible:
+      'Phong cách hoạt hình truyện cười sáng màu (Flat Vector Comic): nền ban ngày tươi sáng, nét viền tròn sạch (#1f2937, 3-4px), màu sắc rực rỡ vui nhộn, nhân vật biểu cảm mắt/mày/miệng sinh động, không dùng bóng đen noir hay gạch chéo tối.',
+    storyPromptHint: 'phong cách hoạt hình truyện cười sáng màu (bright flat comic), biểu cảm hài hước, ánh sáng ban ngày vui tươi',
+    svgPersona: 'You are a master Comedy Cartoon & Bright Flat-Comic Motion Director & Technical SVG Rigging Artist.',
+    svgArtDirection:
+      'Same master Comedy Cartoon / Bright Flat-Vector Comic artist across EVERY scene: lively rounded dark-slate outlines (#1f2937, 3-4px), bright cheerful daylight colors, expressive squash-and-stretch poses, NO dark Film-Noir mood, NO black ink shadows.',
+    svgTextureHint: `- CLEAN BRIGHT FILLS & GRADIENTS (DO NOT use dark noir textures dw-hatch, dw-cross, dw-brick, dw-wood, dw-red-cone, dw-warm-cone, dw-cold-glow unless a scene explicitly happens in a dark room):
+  * Use crisp flat fills, cheerful sky/wall linearGradients, playful rounded shapes, soft pastel highlights, and clean cast shadows (soft blue-gray/warm-brown at 18–25% opacity).`,
+    svgFaceHint:
+      'Draw expressive cartoon faces (big readable eyes, animated eyebrows, funny/cheerful mouths, blush cheeks when fitting) unless the Style Bible explicitly forbids facial details.',
+    svgBottomZoneHint:
+      'Keep bottom 24% visually uncluttered (simple floor/grass/table edge in the bright palette) so subtitles stay easy to read.',
+    fallbackVisualPromptPrefix: 'Bright cheerful flat-vector comedy comic illustration',
+  },
+  {
+    id: 'doraemon-comic',
+    name: 'Comic Doraemon / Học đường',
+    mood: 'Đời thường · Gia đình · Học đường',
+    isDark: false,
+    defaultPaletteId: 'dora-sky',
+    defaultFilmGrain: false,
+    defaultStyleBible:
+      'Phong cách truyện tranh Nhật Bản tươi sáng (kiểu Doraemon / đời thường học đường): nét viền gọn tròn (#1e293b, 2.5-3.5px), tông xanh trời – trắng kem – vàng ấm, bối cảnh lớp học/nhà gỗ/công viên sáng sủa, nhân vật thân thiện dễ thương, biểu cảm rõ ràng.',
+    storyPromptHint: 'phong cách truyện tranh Nhật Bản tươi sáng kiểu học đường/gia đình, bối cảnh sạch sẽ thân thiện, màu xanh trời và vàng ấm',
+    svgPersona: 'You are a master Classic Japanese Family Comic / Slice-of-Life Anime Director & Technical SVG Rigging Artist.',
+    svgArtDirection:
+      'Same classic Japanese family-comic artist across EVERY scene: clean rounded outlines (#1e293b, 2.5-3.5px), crisp daylight cel-shading, cheerful sky-blue/cream/warm-wood palette, tidy everyday architecture (tatami room, classroom, neighborhood park, sliding doors). NO dark Film-Noir shadows.',
+    svgTextureHint: `- CLEAN CEL-SHADING & LIGHT GRADIENTS (AVOID heavy dark noir hatching dw-hatch, dw-cross, dw-brick, dw-wood, dw-red-cone):
+  * Use clean 2-tone cel shading, gentle sky/room gradients, soft warm window sunlight, and very light url(#dw-halftone) only as a delicate accent if desired.`,
+    svgFaceHint:
+      'Draw charming classic-manga expressive faces (clear eyes, lively eyebrows, warm smiles/surprised mouths) unless the Style Bible explicitly says otherwise.',
+    svgBottomZoneHint:
+      'Keep bottom 24% visually calm and uncluttered (simple floor, lawn, or clean foreground margin) for readable subtitles.',
+    fallbackVisualPromptPrefix: 'Bright classic Japanese family comic illustration',
+  },
+  {
+    id: 'anime-warm',
+    name: 'Anime màu ấm / Lãng mạn',
+    mood: 'Tình cảm · Chữa lành · Hoài niệm',
+    isDark: false,
+    defaultPaletteId: 'pastel-sunset',
+    defaultFilmGrain: false,
+    defaultStyleBible:
+      'Phong cách anime màu ấm / chữa lành: ánh nắng chiều hoặc pastel mềm mại, nét viền nâu tím/xám ấm mảnh (1.5-2.5px), độ sâu khí quyển dịu, nhân vật thanh thoát giàu cảm xúc, tránh tông đen đặc.',
+    storyPromptHint: 'phong cách anime màu ấm lãng mạn, ánh nắng pastel mềm mại, giàu cảm xúc',
+    svgPersona: 'You are a master Warm Slice-of-Life Anime Art Director & Technical SVG Rigging Artist.',
+    svgArtDirection:
+      'Same warm slice-of-life anime artist across EVERY scene: delicate warm-tinted linework (1.5-2.5px, dark plum/slate instead of pure black), luminous golden-hour or pastel sky gradients, soft atmospheric depth, gentle rim sunlight. NO harsh Film-Noir darkness.',
+    svgTextureHint: `- SOFT ANIME LIGHTING & GRADIENTS (DO NOT use harsh dark noir textures dw-hatch, dw-cross, dw-brick, dw-wood):
+  * Use smooth linear/radial gradients for glowing skies, sunlit window beams, soft shadows, bokeh light dots, and delicate layered foliage/clouds.`,
+    svgFaceHint:
+      'Draw delicate expressive anime faces with warm eyes and subtle emotion unless the Style Bible explicitly forbids facial details.',
+    svgBottomZoneHint:
+      'Keep bottom 24% soft and uncluttered so live subtitles remain crisp and readable.',
+    fallbackVisualPromptPrefix: 'Warm pastel slice-of-life anime illustration',
+  },
+  {
+    id: 'watercolor',
+    name: 'Màu nước / Kể chuyện nhẹ nhàng',
+    mood: 'Cổ tích · Thơ mộng · Tâm sự',
+    isDark: false,
+    defaultPaletteId: 'warm-parchment',
+    defaultFilmGrain: true,
+    defaultStyleBible:
+      'Phong cách tranh màu nước cổ tích / kể chuyện nhẹ nhàng: giấy kem ấm, các lớp màu loang dịu (radialGradient), nét mực nâu mềm (1.5-2px), không khí ấm áp thơ mộng, không dùng bóng đen đặc.',
+    storyPromptHint: 'phong cách tranh minh họa màu nước nhẹ nhàng ấm áp, chất giấy cổ tích',
+    svgPersona: 'You are a master Storybook Watercolor Illustrator & Technical SVG Rigging Artist.',
+    svgArtDirection:
+      'Same cozy storybook watercolor artist across EVERY scene: soft dark-sepia ink contours (1.5-2px), layered translucent-feeling warm gradients (cream, sage, terracotta, muted sky blue), gentle organic shapes. NO heavy black Film-Noir ink fills.',
+    svgTextureHint: `- SOFT WATERCOLOR GRADIENTS (DO NOT use harsh dark noir textures dw-hatch, dw-cross, dw-brick, dw-wood, dw-red-cone):
+  * Use overlapping soft radialGradients/linearGradients with reduced opacity (0.25–0.85) to mimic translucent watercolor washes over warm cream paper.`,
+    svgFaceHint:
+      'Draw gentle storybook faces with soft warm expressions unless the Style Bible explicitly forbids facial details.',
+    svgBottomZoneHint:
+      'Keep bottom 24% calm, softly washed, and uncluttered for readable subtitles.',
+    fallbackVisualPromptPrefix: 'Soft cozy storybook watercolor illustration',
+  },
+  {
+    id: 'custom',
+    name: 'Tự nhập (Custom)',
+    mood: 'Theo đúng mô tả của bạn',
+    isDark: false,
+    defaultPaletteId: 'dark-manga-gold',
+    defaultFilmGrain: false,
+    defaultStyleBible: '',
+    storyPromptHint: 'bám sát phong cách nghệ thuật do người dùng mô tả trong Style Bible',
+    svgPersona: 'You are a master Motion Comic Art Director & Technical SVG Rigging Artist.',
+    svgArtDirection:
+      'Follow the Global Story Style Bible as the SINGLE source of truth for linework, mood, lighting, color lightness, and character design across EVERY scene. Do NOT force Film-Noir/Dark-Manga unless the Style Bible asks for it.',
+    svgTextureHint: `- OPTIONAL SHARED TEXTURES (ONLY use dark dw-* textures if the Global Story Style Bible calls for dark ink/manga shading):
+  * url(#dw-hatch), url(#dw-cross), url(#dw-halftone), url(#dw-brick), url(#dw-wood), url(#dw-red-cone), url(#dw-warm-cone), url(#dw-cold-glow).
+  * For bright/colorful/cartoon/watercolor styles, prefer clean gradients, flat fills, and soft shadows.`,
+    svgFaceHint:
+      'Draw character anatomy and facial expressions that match the Global Story Style Bible naturally.',
+    svgBottomZoneHint:
+      'Keep bottom 24% visually uncluttered (matching the scene palette) so subtitles stay legible.',
+    fallbackVisualPromptPrefix: 'Cohesive illustrated motion-comic scene',
+  },
+];
+
+export function getArtStylePreset(id?: string): ArtStylePreset {
+  return ART_STYLE_PRESETS.find((s) => s.id === id) || ART_STYLE_PRESETS[0];
+}
 
 export function getVideoColorPalette(id?: string): VideoColorPalette {
   return VIDEO_COLOR_PALETTES.find((p) => p.id === id) || VIDEO_COLOR_PALETTES[0];
@@ -419,11 +654,100 @@ export interface EntityDefinition {
   visualDesc: string;
 }
 
+export type CharacterRigView = 'front' | 'side' | 'back';
+
+export type PuppetHairStyle = 'messy-short' | 'neat-short' | 'bob' | 'long' | 'balding-gray';
+
+export type PuppetOutfitStyle =
+  | 'tshirt'
+  | 'shirt'
+  | 'jacket'
+  | 'coat'
+  | 'hoodie'
+  | 'pajamas'
+  | 'suit'
+  | 'dress';
+
+export type PuppetPose =
+  | 'stand'
+  | 'walk'
+  | 'sit'
+  | 'lie'
+  | 'hold-phone'
+  | 'peek'
+  | 'scared'
+  | 'wave'
+  | 'point';
+
+export type PuppetExpression =
+  | 'neutral'
+  | 'tired'
+  | 'worried'
+  | 'shocked'
+  | 'creepy-smile'
+  | 'angry'
+  | 'happy'
+  | 'silhouette'
+  | 'nervous-sweat'
+  | 'crying'
+  | 'suspicious'
+  | 'blank-stare';
+
+export type PuppetShotType = 'normal' | 'phone-closeup' | 'eyes-closeup' | 'peephole-pov';
+
+export type PuppetPropId =
+  | 'none'
+  | 'phone'
+  | 'key'
+  | 'flashlight'
+  | 'cup'
+  | 'mic'
+  | 'binoculars';
+
+export interface PuppetAppearance {
+  skinColor: string;
+  hairColor: string;
+  hairStyle: PuppetHairStyle;
+  outfitStyle?: PuppetOutfitStyle;
+  shirtColor: string;
+  accentColor?: string;
+  pantsColor: string;
+  shoeColor: string;
+  outlineColor: string;
+  rimColor: string;
+  darkCircles?: boolean;
+  silhouette?: boolean;
+  build?: 'slim' | 'average' | 'broad';
+  defaultExpression?: PuppetExpression;
+  defaultProp?: PuppetPropId;
+}
+
+export interface ScenePuppetOverride {
+  view?: CharacterRigView;
+  mirror?: boolean;
+  pose?: PuppetPose;
+  expression?: PuppetExpression;
+  outfitStyle?: PuppetOutfitStyle;
+  heldProp?: PuppetPropId;
+  shot?: PuppetShotType;
+}
+
+export type RigMotionMode = 'cutout' | 'articulated';
+export type CharacterFacingOverride = 'auto' | 'front' | 'right' | 'left' | 'back';
+
 export interface SvgAssetSnippet {
   kind: 'character' | 'location' | 'prop';
   entityId: string;
-  /** Compacted SVG <g> markup (shared dw-* defs removed, decimals rounded) */
+  /** Compacted SVG <g> markup (shared dw-* defs removed, decimals rounded). For characters, this is the canonical 'front' rig. */
   svg: string;
+  /** Optional transparent PNG/WebP sprite URL saved under /api/upload-asset (0 token, crisp cutout art) */
+  spriteUrl?: string;
+  /** Per-character motion mode override ('cutout' safe breathing vs 'articulated' bone rotation) */
+  motionMode?: RigMotionMode;
+  /** Optional extra camera-angle SVG rigs for characters (side = facing right; left is auto-mirrored from side). */
+  views?: Partial<Record<CharacterRigView, string>>;
+  /** Optional parametric puppet config: when set, Dorawave renders exact articulated poses/views/props at 0 token! */
+  puppetConfig?: PuppetAppearance;
   sourceSceneId: string;
   pinned?: boolean;
   rigIds: string[];
@@ -453,6 +777,19 @@ export interface ProjectSvgAssets {
   promptCharBudget?: number;
 }
 
+export interface SceneSvgQaResult {
+  passed: boolean;
+  score: number;
+  threshold: number;
+  checks: Record<string, number>;
+  reasons: string[];
+  /** Actionable correction directive saved so the next manual redraw fixes the exact failure */
+  feedbackForRetry?: string;
+  modelUsed?: string;
+  referenceUsed?: boolean;
+  checkedAt: string;
+}
+
 export interface SceneItem {
   id: string;
   order: number;
@@ -479,6 +816,12 @@ export interface SceneItem {
   propIds?: string[];
   /** Non-blocking continuity warnings emitted after SVG generation */
   continuityWarnings?: string[];
+  /** Optional per-scene puppet pose/expression/view/outfit/shot overrides (instant 0 token) */
+  puppetOverride?: ScenePuppetOverride;
+  /** Single authoritative facing override for ANY character asset in this scene (prevents double-mirroring) */
+  facingOverride?: CharacterFacingOverride;
+  /** Latest Gemini Decisions visual QA evaluation for this scene */
+  svgQa?: SceneSvgQaResult;
   svgCode?: string;
   animTracks?: KeyframeAnimTrack[];
   sfxCues?: SceneSfxCue[];
@@ -491,10 +834,25 @@ export interface SceneItem {
   errorMessage?: string;
 }
 
+export type ContinuityLockMode = 'auto' | 'soft' | 'hard';
+
 export interface StoryProject {
   id: string;
   title: string;
+  artStyleId?: ArtStyleId;
   styleBible?: string;
+  /** Automatic continuity locking strategy: 'auto' (smart), 'soft' (reference only), or 'hard' (always merge verbatim) */
+  continuityMode?: ContinuityLockMode;
+  /** Default character rig motion mode: 'cutout' (safe breathing/parallax, no joint flipping) or 'articulated' */
+  rigMotionMode?: RigMotionMode;
+  /** Optional user-pasted sample SVG used as visual/code style reference */
+  referenceSvg?: string;
+  /** Enable automatic Gemini Decisions QA gate (keep if pass, retry if fail) */
+  svgQaEnabled?: boolean;
+  /** Pass threshold for Gemini Decisions QA (0.50..0.90, default 0.70) */
+  svgQaThreshold?: number;
+  /** Max automatic retries when a scene fails Gemini Decisions QA (0..3, default 0: review ticks first) */
+  svgQaMaxRetries?: number;
   svgAssets?: ProjectSvgAssets;
   updatedAt: string;
   aspectRatio: AspectRatio;

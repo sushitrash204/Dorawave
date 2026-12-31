@@ -16,10 +16,13 @@ import {
 } from 'lucide-react';
 import {
   ACCENT_SWATCHES,
+  ART_STYLE_PRESETS,
   CAMERA_MOTION_OPTIONS,
   createSceneId,
+  getArtStylePreset,
   getVideoColorPalette,
   resolveBatchConfig,
+  type ArtStyleId,
   type LlmProviderConfig,
   type SceneItem,
   type StoryModel,
@@ -29,6 +32,7 @@ import { estimateDurationSec, parseJsonToScenes, parsePlainTextToScenes } from '
 import { slugifyEntityId } from '@/lib/svgContinuity';
 import type { EntityDefinition } from '@/types/project';
 import { CastRegistryPanel, SceneEntityChips } from '@/components/CastManager';
+import ReferenceSvgBox from '@/components/ReferenceSvgBox';
 import {
   formatModelDisplayName,
   getProviderDisplayLabel,
@@ -147,12 +151,15 @@ export default function StoryTab({
 
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
       try {
-        const result = parseJsonToScenes(trimmed);
+        const result = parseJsonToScenes(trimmed, project.artStyleId);
         onUpdateProject((p) => ({
           ...p,
           title: result.title || p.title,
+          styleBible: result.styleBible || p.styleBible,
+          aspectRatio: result.aspectRatio || p.aspectRatio,
           svgAssets: result.svgAssetsMeta
             ? {
+                ...p.svgAssets,
                 ...result.svgAssetsMeta,
                 promptCharBudget: p.svgAssets?.promptCharBudget,
               }
@@ -160,7 +167,10 @@ export default function StoryTab({
           scenes: result.scenes,
         }));
         setShowGenerator(false);
-        onNotify(`Đã nạp ${result.scenes.length} cảnh từ JSON.`);
+        const metaNote = result.svgAssetsMeta
+          ? ` · ${result.svgAssetsMeta.cast?.length || 0} NV · ${result.svgAssetsMeta.locationCatalog?.length || 0} nơi · ${result.svgAssetsMeta.propCatalog?.length || 0} đạo cụ`
+          : '';
+        onNotify(`Đã nạp ${result.scenes.length} cảnh${metaNote} từ JSON.`);
         return;
       } catch (err) {
         onNotify(err instanceof Error ? `JSON lỗi: ${err.message}` : 'JSON chưa hợp lệ.', 'err');
@@ -168,7 +178,7 @@ export default function StoryTab({
       }
     }
 
-    const scenes = parsePlainTextToScenes(trimmed);
+    const scenes = parsePlainTextToScenes(trimmed, project.artStyleId);
     if (!scenes.length) {
       onNotify('Không tìm thấy đoạn văn hợp lệ.', 'err');
       return;
@@ -257,6 +267,9 @@ export default function StoryTab({
                 ? { cast: mergedCast, locationCatalog: mergedLocations, propCatalog: mergedProps }
                 : undefined,
             aspectRatio: project.aspectRatio,
+            artStyleId: project.artStyleId || 'ink-noir',
+            colorPaletteId: project.colorPaletteId,
+            styleBible: project.styleBible || '',
           }),
         });
         const data = await res.json();
@@ -362,12 +375,15 @@ export default function StoryTab({
     try {
       const text = await file.text();
       if (file.name.endsWith('.json')) {
-        const result = parseJsonToScenes(text);
+        const result = parseJsonToScenes(text, project.artStyleId);
         onUpdateProject((p) => ({
           ...p,
           title: result.title || p.title,
+          styleBible: result.styleBible || p.styleBible,
+          aspectRatio: result.aspectRatio || p.aspectRatio,
           svgAssets: result.svgAssetsMeta
             ? {
+                ...p.svgAssets,
                 ...result.svgAssetsMeta,
                 promptCharBudget: p.svgAssets?.promptCharBudget,
               }
@@ -375,10 +391,13 @@ export default function StoryTab({
           scenes: result.scenes,
         }));
         setShowGenerator(false);
-        onNotify(`Đã import ${result.scenes.length} cảnh từ JSON.`);
+        const metaNote = result.svgAssetsMeta
+          ? ` · ${result.svgAssetsMeta.cast?.length || 0} NV · ${result.svgAssetsMeta.locationCatalog?.length || 0} nơi · ${result.svgAssetsMeta.propCatalog?.length || 0} đạo cụ`
+          : '';
+        onNotify(`Đã import ${result.scenes.length} cảnh${metaNote} từ JSON.`);
       } else {
         setRawInput(text);
-        const scenes = parsePlainTextToScenes(text);
+        const scenes = parsePlainTextToScenes(text, project.artStyleId);
         if (scenes.length) {
           onUpdateProject((p) => ({ ...p, scenes }));
           setShowGenerator(false);
@@ -450,6 +469,39 @@ export default function StoryTab({
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${modelsLoading ? 'animate-spin' : ''}`} />
               </button>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-[#4b5563]">Phong cách vẽ</label>
+              <select
+                value={project.artStyleId || 'ink-noir'}
+                onChange={(e) => {
+                  const nextId = e.target.value as ArtStyleId;
+                  const preset = getArtStylePreset(nextId);
+                  const pal = getVideoColorPalette(preset.defaultPaletteId);
+                  onUpdateProject((p) => ({
+                    ...p,
+                    artStyleId: preset.id,
+                    styleBible: nextId === 'custom' ? p.styleBible : preset.defaultStyleBible,
+                    filmGrain: preset.defaultFilmGrain,
+                    colorPaletteId: nextId === 'custom' ? p.colorPaletteId : pal.id,
+                    subtitleColor: nextId === 'custom' ? p.subtitleColor : pal.subtitleColor,
+                    subtitleHighlightColor:
+                      nextId === 'custom' ? p.subtitleHighlightColor : pal.subtitleHighlightColor,
+                    subtitleStrokeColor:
+                      nextId === 'custom' ? p.subtitleStrokeColor : pal.subtitleStrokeColor,
+                    subtitleBgColor: nextId === 'custom' ? p.subtitleBgColor : pal.subtitleBgColor,
+                  }));
+                  onNotify(`Đã chuyển phong cách sang "${preset.name}".`);
+                }}
+                className="studio-input w-full px-2.5 py-1.5 text-xs"
+              >
+                {ART_STYLE_PRESETS.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.name} — {st.mood}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <textarea
@@ -570,9 +622,20 @@ export default function StoryTab({
         )}
       </div>
 
+      {/* 1.4 Reference Style SVG Format (always visible in Kịch tab) */}
+      <ReferenceSvgBox
+        project={project}
+        selectedScene={selectedScene}
+        defaultOpen={true}
+        onUpdateProject={onUpdateProject}
+        onNotify={onNotify}
+      />
+
       {/* 1.5 Cast, Locations & Props Setup (usable from start or midway) */}
       <CastRegistryPanel
         project={project}
+        providerConfig={providerConfig}
+        modelId={project.canvasModel || modelItems[0]?.id}
         onUpdateProject={onUpdateProject}
         onNotify={onNotify}
       />
