@@ -82,3 +82,77 @@ export function ensureMangaDefsOnElement(svgEl: SVGSVGElement): void {
   }
   defs.insertAdjacentHTML('afterbegin', MANGA_SHARED_DEFS);
 }
+
+/**
+ * Namespaces every `id` declared inside `<defs>...</defs>` (except `dw-*` and IDs
+ * already prefixed) and rewrites its `url(#...)`, `href="#..."`, and `xlink:href="#..."`
+ * references across the SVG so multiple inline SVGs on the same page never hijack
+ * each other's gradients or patterns.
+ */
+export function scopeSvgDefsIds(svg: string, rawPrefix: string): string {
+  if (!svg || !svg.includes('<defs')) return svg;
+  const prefix =
+    rawPrefix
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'svg';
+
+  const ids = new Set<string>();
+  const defsRe = /<defs\b[^>]*>([\s\S]*?)<\/defs>/gi;
+  let defsMatch: RegExpExecArray | null;
+  while ((defsMatch = defsRe.exec(svg)) !== null) {
+    const idRe = /\bid\s*=\s*["']([^"']+)["']/gi;
+    let idMatch: RegExpExecArray | null;
+    while ((idMatch = idRe.exec(defsMatch[1])) !== null) {
+      const id = idMatch[1].trim();
+      if (!id || id.startsWith('dw-') || id.startsWith(`${prefix}-`)) continue;
+      ids.add(id);
+    }
+  }
+
+  if (ids.size === 0 && !/<style\b/i.test(svg)) return svg;
+
+  let out = svg;
+  if (ids.size > 0) {
+    const sortedIds = Array.from(ids).sort((a, b) => b.length - a.length);
+    for (const oldId of sortedIds) {
+      const escaped = oldId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const newId = `${prefix}-${oldId}`;
+      out = out.replace(new RegExp(`\\bid\\s*=\\s*(["'])${escaped}\\1`, 'g'), (_m, q) => `id=${q}${newId}${q}`);
+      out = out.replace(
+        new RegExp(`url\\(\\s*(["']?)#${escaped}\\1\\s*\\)`, 'g'),
+        (_m, q) => `url(${q}#${newId}${q})`
+      );
+      out = out.replace(
+        new RegExp(`(\\b(?:xlink:)?href\\s*=\\s*)(["'])#${escaped}\\2`, 'g'),
+        (_m, attr, q) => `${attr}${q}#${newId}${q}`
+      );
+    }
+  }
+
+  // Also scope any inline <style> rules to this SVG only so selectors like `path, circle { stroke: ... }`
+  // never leak onto sibling inline SVGs on the same page.
+  if (/<style\b[^>]*>[\s\S]*?<\/style>/i.test(out)) {
+    const scopeAttr = `data-dw-scope="${prefix}"`;
+    if (!/data-dw-scope\s*=/.test(out)) {
+      out = out.replace(/<svg\b/i, `<svg ${scopeAttr}`);
+    }
+    const scopeSel = `[data-dw-scope="${prefix}"]`;
+    out = out.replace(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi, (_m, attrs, css) => {
+      const scopedCss = String(css).replace(/([^{}@]+)\{/g, (_rm, selectorGroup: string) => {
+        const trimmed = selectorGroup.trim();
+        if (!trimmed || trimmed.startsWith(scopeSel)) return `${selectorGroup}{`;
+        const prefixed = trimmed
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((s) => (s.startsWith(scopeSel) ? s : `${scopeSel} ${s}`))
+          .join(', ');
+        return `${prefixed} {`;
+      });
+      return `<style${attrs}>${scopedCss}</style>`;
+    });
+  }
+
+  return out;
+}

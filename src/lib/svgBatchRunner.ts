@@ -170,11 +170,13 @@ async function generateSingleSceneRequest(
         lockedCharacterSvgs: (() => {
           const entries = resolved.characterIds
             .filter((cid) =>
-              shouldHardLockCharacter(
-                sc,
-                workingAssets.characters?.[cid],
-                opts.continuityMode || 'auto'
-              )
+              opts.cleanMode
+                ? Boolean(workingAssets.characters?.[cid]?.svg)
+                : shouldHardLockCharacter(
+                    sc,
+                    workingAssets.characters?.[cid],
+                    opts.continuityMode || 'auto'
+                  )
             )
             .map((cid) => [
               cid,

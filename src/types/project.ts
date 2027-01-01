@@ -415,6 +415,7 @@ export const VIDEO_COLOR_PALETTES: VideoColorPalette[] = [
 export type ArtStyleId =
   | 'ink-noir'
   | 'minimal-dark-paper'
+  | 'lineless-flat'
   | 'comedy-flat'
   | 'doraemon-comic'
   | 'anime-warm'
@@ -447,11 +448,11 @@ export const ART_STYLE_PRESETS: ArtStylePreset[] = [
     defaultPaletteId: 'dark-manga-gold',
     defaultFilmGrain: true,
     defaultStyleBible:
-      'Phong cách Film-Noir / Dark Manga Ink-Noir: nét mực 2-3px sắc, dùng hatch/halftone, nhân vật rõ dáng có viền sáng mỏng tách nền, chừa 24% đáy tối cho phụ đề.',
-    storyPromptHint: 'phong cách Dark Manga Ink-Noir tương phản cao, ánh sáng kịch tính',
+      'Phong cách Film-Noir / Dark Manga Ink-Noir đơn sắc: CHỈ dùng bảng màu mực đen than (#0b0c0e), xám đậm/nhạt (#1a1c22, #4a4d55, #8a8882) và trắng ngà (#eae3d2) làm viền sáng/highlight, nét mực 2-3px sắc, dùng hatch/halftone. Có thể điểm rất ít đỏ sẫm (#c41e3a) hoặc vàng mờ khi cảnh nhấn mạnh đèn/nguy hiểm. Chừa 24% đáy tối cho phụ đề.',
+    storyPromptHint: 'phong cách Dark Manga Ink-Noir đơn sắc đen-xám-trắng ngà tương phản cao, ánh sáng kịch tính',
     svgPersona: 'You are a master Dark-Manga Motion Comic Director & Technical SVG Rigging Artist.',
     svgArtDirection:
-      'Same master Dark Manga / Film-Noir artist, crisp ink stroke weight (2-3px), strong silhouettes and dramatic lighting across EVERY scene.',
+      'STRICT MONOCHROME DARK MANGA / FILM-NOIR INK PALETTE: use ONLY deep ink black (#0b0c0e), charcoal (#181a20), neutral slate greys (#3a3d45, #6c6e73, #a8a49c), and warm ivory-cream (#eae3d2) for skin highlights, eyes, and rim-light edges — NO navy blue walls, NO peach/pink skin, NO colorful pastel shirts (only a tiny moody crimson/amber light accent if the scene calls for it). Crisp ink outlines (2-3px), strong chiaroscuro shadows, and clean manga hatch/halftone shading.',
     svgTextureHint: `- SHARED PRE-LOADED MANGA TEXTURES (ALREADY INJECTED — USE THEM DIRECTLY without redefining!):
   * url(#dw-hatch) — diagonal ink hatching for shadows & coats
   * url(#dw-cross) — dense cross-hatching for deep noir walls & corners
@@ -487,6 +488,28 @@ export const ART_STYLE_PRESETS: ArtStylePreset[] = [
       'Draw the character with a simple rounded oval head (#9a9388 fill, #dcd6c9 3.5px stroke), short dark hair silhouette (#151619 fill, #e2ddd0 thin outline), big simple circular/oval staring eyes with dark under-eye circles (#32312e), tiny minimal nose line, and expressive simple mouth stroke (uneasy smile, straight tense line, or small O shock).',
     svgBottomZoneHint: 'Keep bottom 22% calm, dark, and uncluttered for readable subtitles.',
     fallbackVisualPromptPrefix: 'Minimalist dark paper cut-out horror illustration, thin cream outlines',
+  },
+  {
+    id: 'lineless-flat',
+    name: 'Lineless Flat Vector (Mịn, không viền)',
+    mood: 'Kể chuyện · Bí ẩn · Hiện đại',
+    isDark: true,
+    defaultPaletteId: 'dark-manga-gold',
+    defaultFilmGrain: false,
+    defaultStyleBible:
+      'Phong cách Lineless Flat Vector Storytelling / Mystery: màu phẳng mịn dịu mắt, mọi hình khối đều dùng stroke="none" (chỉ tách hình bằng tương phản màu và đổ bóng nhẹ). Nhân vật có khuôn mặt rõ ràng, da tự nhiên cân đối, biểu cảm đúng cảm xúc cảnh. Chỉ dùng gradient mềm cho ánh sáng đèn, trăng, cửa sổ và bầu trời.',
+    storyPromptHint:
+      'phong cách minh họa vector phẳng không viền (lineless flat vector), màu dịu hài hòa, ánh sáng có chiều sâu',
+    svgPersona:
+      'You are a master editorial 2D vector illustrator creating polished, lineless flat-vector SVG scenes.',
+    svgArtDirection:
+      'LINELESS flat-vector storytelling: set stroke="none" on ALL body, clothing, hair, furniture, and prop shapes. Separate shapes strictly through harmonious color contrast, subtle shading, and clean layering. Use smooth Bezier curves and natural proportions.',
+    svgTextureHint: `- CLEAN LINELESS GRADIENTS:
+  * Reserve <linearGradient> and <radialGradient> for sky, moon halo, warm lamp glows, and soft translucent light spill on floors.`,
+    svgFaceHint:
+      'Clean, symmetrical facial features (eyes, brows, subtle nose, mouth matching the scene mood) clearly below the hairline bangs.',
+    svgBottomZoneHint: 'Keep bottom 24% clean and uncluttered for readable subtitles.',
+    fallbackVisualPromptPrefix: 'Polished lineless editorial flat-vector storytelling illustration',
   },
   {
     id: 'comedy-flat',

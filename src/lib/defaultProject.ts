@@ -108,7 +108,9 @@ export function createDefaultProject(): StoryProject {
   return {
     id: 'proj_demo_haidang',
     title: 'Người giữ ngọn hải đăng',
-    styleBible: 'Phong cách Film-Noir / Limbo / Dark Manga: nhân vật luôn là bóng đen sắc nét (silhouette) có viền sáng mỏng ở vai và tóc, không vẽ chi tiết mắt mũi miệng, bảng màu đen than #0b0c0e, xám đêm, trắng ngà #f4f1ea và điểm nhấn ánh sáng vàng/đỏ.',
+    artStyleId: 'lineless-flat',
+    styleBible:
+      'Phong cách Lineless Flat Vector Storytelling / Mystery: nền xanh navy dịu (#1b2033 - #252b42) tách rõ với sàn gỗ nâu ấm (#2e241f - #1f1815), màu phẳng sạch dịu mắt (không viền đen cứng, không đổ bóng đen lên mặt/tóc/áo). Nhân vật có đầy đủ khuôn mặt rõ ràng (da đào/be sáng tự nhiên, tóc đen gọn, mắt/lông mày/miệng cân đối, biểu cảm dễ đọc), giữ nhất quán ngoại hình và trang phục theo mô tả từng nhân vật. Chỉ dùng gradient mềm cho ánh sáng đèn, trăng và bầu trời.',
     updatedAt: new Date().toISOString(),
     aspectRatio: '9:16',
     voiceName: 'Charon',

@@ -512,31 +512,50 @@ ${scenesPromptBlock}`;
       const cleanViewBox =
         aspectRatio === '16:9' ? '0 0 800 500' : aspectRatio === '1:1' ? '0 0 600 600' : '0 0 540 960';
       const characterDna = String(body.characterDna ?? '').trim();
+      const hasFemaleInScene = /(?:nữ|cô\s+gái|phụ\s+nữ|chị|bà|tóc\s+dài|ngang\s+vai|chân\s+váy|blouse|woman|female|girl|skirt|dress)/i.test(
+        `${characterDna} ${visualPrompt}`
+      );
+      const isCleanLineless =
+        artStyle.id === 'lineless-flat' ||
+        /(lineless|không viền đen|flat vector storytelling|flat-vector)/i.test(styleBible);
 
-      const cleanSystemPrompt = `You are a master editorial 2D vector illustrator creating warm, polished, lineless flat-vector SVG scenes (similar to modern storybook / Kurzgesagt / high-craft Gemini Canvas art).
+      const styleSpecificBlock = isCleanLineless
+        ? `- LINELESS FLAT VECTOR (CRITICAL — NO BLACK OUTLINES):
+  * NEVER put black or dark outline strokes (stroke="#000", stroke-width="2", etc.) around characters, clothes, skin, furniture, doors, plants, or pets!
+  * Separate every shape cleanly through harmonious color contrast, subtle darker fill shadows, and clean layering.
+  * Only use thin strokes sparingly for tiny details like facial features, rug dashed stitches, or subtle floor plank lines.
+- MUTED, HARMONIOUS EDITORIAL PALETTE (NO NEON OR LEGO COLORS):
+  * Wall & floor: muted deep navy/slate wall (#1b2033 to #252b42) separated cleanly from a warmer dark wood floor (#2e241f to #1f1815) with a crisp horizontal baseboard and subtle plank lines (or adjust naturally when the scene is daytime/outdoor).
+  * Skin tones: soft natural warm peach/beige (#f2c6ad, #e5b299) — NEVER bright yellow.
+  * Clothes & props: desaturated tasteful tones matching Character DNA.
+  * Reserve <linearGradient> and <radialGradient> strictly for sky, moon halo, warm wall/table lamp glow, and soft translucent light spill trapezoids on the floor.`
+        : `- ART STYLE & MOOD (${artStyle.name} — ${artStyle.mood}):
+  * ${artStyle.svgArtDirection}
+  * ${artStyle.svgFaceHint}
+  * Palette base: bg ${paletteInfo?.bgColor || (artStyle.isDark ? '#0b0c0e' : '#fffdf5')}, line/rim ${paletteInfo?.frameColor || (artStyle.isDark ? '#eae3d2' : '#1f2937')}.
+  * Obey the project's Style Bible strictly (horror stays eerie/moody/dark, comedy stays bright/cheerful, anime stays warm/soft — NEVER force cute pastel or lineless navy room when another genre is selected!).`;
+
+      const cleanSystemPrompt = `${artStyle.svgPersona}
 
 VISUAL CRAFT RULES (ALWAYS FOLLOW):
 - Output ONLY raw <svg xmlns="http://www.w3.org/2000/svg" viewBox="${cleanViewBox}">...</svg>. No markdown fences, no commentary, no subtitles or caption boxes. Do NOT use <filter>.
-- LINELESS FLAT VECTOR (CRITICAL — NO BLACK OUTLINES):
-  * NEVER put black or dark outline strokes (stroke="#000", stroke-width="2", etc.) around characters, clothes, skin, furniture, doors, plants, or pets!
-  * Separate every shape cleanly through harmonious color contrast, subtle darker fill shadows, and clean layering — just like professional lineless editorial vector art.
-  * Only use thin strokes sparingly for tiny details like facial features (closed eyes/brows/mouth), rug dashed stitches, or subtle floor plank lines.
-- MUTED, HARMONIOUS EDITORIAL PALETTE (NO NEON OR LEGO COLORS):
-  * Wall & floor: muted deep navy/slate wall (#1b2033 to #252b42) separated cleanly from a warmer dark wood floor (#2e241f to #1f1815) with a crisp horizontal baseboard and subtle plank lines.
-  * Skin tones: soft natural warm peach/beige (#f2c6ad, #e5b299) — NEVER bright yellow.
-  * Clothes & props: desaturated tasteful tones (dusty rose/peach #c9968b, muted denim #2a3a52, terracotta pot #a86545, sage green leaves #4e8c65, warm ginger cat #c98842, dark navy-black hair #1c2130 with a subtle curved highlight).
-  * Reserve <linearGradient> and <radialGradient> strictly for sky, moon halo, warm wall/table lamp glow, and soft translucent light spill trapezoids on the floor.
+${styleSpecificBlock}
 - SMOOTH ORGANIC CURVES & NATURAL HUMAN PROPORTIONS:
   * Build characters and props with smooth cubic/quadratic Bezier curves (<path d="M... Q... C...">) and rounded corners — NEVER stiff boxy rectangles for torsos, arms, or legs.
   * Every human character must have natural rounded shoulders, tapered sleeves and pants, smooth oval hands/shoes, and a clean head + neck + sculpted hair cap.
   * Face & head rules:
     - Back view: show the back of the head covered cleanly by hair with a subtle curved top sheen and small ears on the sides — NO eyes drawn on the back of the head.
-    - Front or 3/4 view: place clean, symmetrical eyes, brows, and mouth clearly inside the lower-middle face oval, well below the hairline bangs (NEVER let hair blobs cover the eyes).
-  * Open doors should show perspective (an angled wooden door leaf with 2 recessed panels and a small round brass knob) revealing the deep night sky, crisp white moon + soft radial glow, and any figure standing in the doorway.
+    - Front or 3/4 view: place clean, symmetrical eyes, brows, and mouth clearly inside the lower-middle face oval, well below the hairline bangs (NEVER let hair blobs cover the eyes), matching the story genre and Style Bible.${
+      hasFemaleInScene
+        ? '\n    - For female characters with medium/long hair, place back-hair BEHIND the torso/shoulders so it never overlaps the chest.'
+        : ''
+    }
+  * Open doors should show perspective (an angled wooden door leaf with 2 recessed panels and a small round knob) revealing what lies beyond.
 - GROUNDED COMPOSITION & CONTINUITY:
   * Organize each object/character in its own <g transform="translate(x,y)"> group.
-  * Ground all standing objects (door frame, potted plant, rug, shoes, pet) firmly on the floor plane with subtle soft ground shadows.
-  * When a Character DNA or Visual Style Reference SVG is provided, preserve the EXACT room layout, wall/floor colors, character outfit/hair/skin hex codes, and lineless soft-curve style across scenes while cleanly redrawing the new pose and action.`;
+  * Ground all standing objects (door frame, furniture, shoes, pet) firmly on the floor plane with subtle soft ground shadows.
+  * NEVER copy raw negative offsets like translate(-300,-840) from a 600x900 character rig — re-center cleanly inside ${cleanViewBox}.
+  * When a Character DNA or Visual Style Reference SVG is provided, preserve the EXACT room layout, palette, character outfit/hair/skin hex codes, and visual style across scenes while cleanly redrawing the new pose and action.`;
 
       const cleanParts: string[] = [
         styleBible
@@ -555,11 +574,17 @@ VISUAL CRAFT RULES (ALWAYS FOLLOW):
       }
       if (lockedCharacterSvgs && Object.keys(lockedCharacterSvgs).length > 0) {
         const refChars = Object.entries(lockedCharacterSvgs)
-          .slice(0, 2)
-          .map(([cid, csvg]) => `Character "${cid}" visual reference:\n${normalizeReferenceSvgForPrompt(stripDuplicateDwDefs(csvg), 4500)}`)
+          .slice(0, 5)
+          .map(
+            ([cid, csvg]) =>
+              `Character "${cid}" FULL visual reference:\n${normalizeReferenceSvgForPrompt(
+                stripDuplicateDwDefs(csvg),
+                12000
+              )}`
+          )
           .join('\n\n');
         cleanParts.push(
-          `CHARACTER VISUAL REFERENCE (keep this character's face, hair, proportions, and outfit consistent in the new pose):\n${refChars}`
+          `CHARACTER VISUAL REFERENCE (HIGHEST PRIORITY — copy this character's exact head shape, hair silhouette/bangs, facial features, skin tone, outfit cut, and exact hex colors as closely as possible! Only adjust limb/body pose to fit the scene, while keeping zero floating gaps between head, neck, torso, and arms):\n${refChars}`
         );
       }
       if (qaFeedback) {
@@ -592,6 +617,7 @@ VISUAL CRAFT RULES (ALWAYS FOLLOW):
         prompt: cleanPrompt,
         temperature: 0.72,
         maxOutputTokens: cleanMaxTokens,
+        thinkingLevel: 'HIGH',
         thinkingBudget: 24576,
         timeoutMs: 240_000,
         abortSignal: req.signal,
@@ -605,8 +631,19 @@ VISUAL CRAFT RULES (ALWAYS FOLLOW):
         );
       }
 
+      // Auto-balance mismatched <g>...</g> tags so malformed XML (e.g. missing closing </g>) never breaks rendering
+      let balancedSvg = cleanSvgMatch[0].trim();
+      const openGroups = (balancedSvg.match(/<g\b(?![^>]*\/>)/gi) || []).length;
+      const closeGroups = (balancedSvg.match(/<\/g>/gi) || []).length;
+      if (openGroups > closeGroups) {
+        balancedSvg = balancedSvg.replace(
+          /<\/svg>\s*$/i,
+          `${'</g>'.repeat(openGroups - closeGroups)}</svg>`
+        );
+      }
+
       return NextResponse.json({
-        svg: cleanSvgMatch[0].trim(),
+        svg: balancedSvg,
         animTracks: [],
         sfxCues: [],
         ambience: artStyle.isDark ? 'night' : 'none',

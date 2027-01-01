@@ -440,10 +440,11 @@ export function sanitizeStandalonePlacement(
   slotIndex: number,
   totalSlots: number
 ): string {
-  const defaultScale = Math.round(((vh * (totalSlots > 1 ? 0.44 : 0.5)) / 750) * 100) / 100;
+  const heightRatio = totalSlots >= 3 ? 0.36 : totalSlots === 2 ? 0.42 : 0.48;
+  const defaultScale = Math.round(((vh * heightRatio) / 750) * 100) / 100;
   const slotCenterX = totalSlots > 1 ? (vw / (totalSlots + 1)) * (slotIndex + 1) : vw / 2;
   const defaultTx = Math.round(slotCenterX - 300 * defaultScale);
-  const defaultTy = Math.round(vh * 0.74 - 840 * defaultScale);
+  const defaultTy = Math.round(vh * 0.76 - 840 * defaultScale);
   const fallback = `translate(${defaultTx},${defaultTy}) scale(${defaultScale})`;
 
   if (!rawTransform) return fallback;
@@ -468,11 +469,11 @@ export function sanitizeStandalonePlacement(
   const headY = finalTy + 95 * absScale;
 
   if (
-    feetY < vh * 0.35 ||
-    feetY > vh * 0.88 ||
-    headY < vh * 0.02 ||
-    feetX < vw * 0.16 ||
-    feetX > vw * 0.84
+    feetY < vh * 0.54 ||
+    feetY > vh * 0.86 ||
+    headY < vh * 0.04 ||
+    feetX < vw * 0.14 ||
+    feetX > vw * 0.86
   ) {
     return fallback;
   }
@@ -494,6 +495,23 @@ export function applyLockedCharacterRigs(
   if (!generatedSvg || !lockedCharacterSvgs) return generatedSvg;
   let out = generatedSvg;
   let injectedDefs = '';
+  const vbMatchGlobal = out.match(/viewBox\s*=\s*["']\s*[\d.\-]+\s+[\d.\-]+\s+([\d.]+)\s+([\d.]+)\s*["']/i);
+  const sceneVw = vbMatchGlobal ? Number.parseFloat(vbMatchGlobal[1]) : 1080;
+  const sceneVh = vbMatchGlobal ? Number.parseFloat(vbMatchGlobal[2]) : 1920;
+
+  interface PlannedRig {
+    rawId: string;
+    id: string;
+    rootId: string;
+    canonicalGroup: string;
+    isStandalone: boolean;
+    placementTransform: string;
+    feetX: number;
+    feetY: number;
+    scale: number;
+  }
+  const planned: PlannedRig[] = [];
+  const entries = Object.keys(lockedCharacterSvgs);
 
   for (const [rawId, canonicalInput] of Object.entries(lockedCharacterSvgs)) {
     const id = slugifyEntityId(rawId);
@@ -508,46 +526,80 @@ export function applyLockedCharacterRigs(
     const rootId = `char-${id}-root`;
     const placeholder =
       extractSvgGroupById(out, rootId) ||
-      (Object.keys(lockedCharacterSvgs).length === 1 ? extractSvgGroupById(out, 'char-root') : null);
+      (entries.length === 1 ? extractSvgGroupById(out, 'char-root') : null);
 
-    // Extract any transform attribute the model placed on the placeholder so framing/position/flip is kept
     let placementTransform = '';
     if (placeholder) {
       const openTagMatch = placeholder.match(/^<g\b([^>]*)>/i);
       const tMatch = openTagMatch?.[1].match(/\btransform\s*=\s*["']([^"']+)["']/i);
       if (tMatch) placementTransform = tMatch[1].trim();
     }
-    // Clamp / normalize placement transform for standalone 600x900 rigs so characters
-    // never end up tiny in a corner (`translate(40, 20)`) or clipped off-screen.
+
+    let feetX = sceneVw / 2;
+    let feetY = sceneVh * 0.76;
+    let scale = 1;
     if (isStandalone) {
-      const vbMatch = out.match(/viewBox\s*=\s*["']\s*[\d.\-]+\s+[\d.\-]+\s+([\d.]+)\s+([\d.]+)\s*["']/i);
-      const vw = vbMatch ? Number.parseFloat(vbMatch[1]) : 1080;
-      const vh = vbMatch ? Number.parseFloat(vbMatch[2]) : 1920;
-      const entries = Object.keys(lockedCharacterSvgs);
       const slotIndex = Math.max(0, entries.indexOf(rawId));
       placementTransform = sanitizeStandalonePlacement(
         placementTransform,
-        vw,
-        vh,
+        sceneVw,
+        sceneVh,
         slotIndex,
         entries.length
       );
-    }
-
-    // Compute scene-space foot pivot so `animTracks` targeting `char-<id>-root` ALWAYS pivot at the character's feet (never 540,960!)
-    let scenePivotAttr = '';
-    if (isStandalone && placementTransform) {
       const tM = placementTransform.match(/translate\(\s*([-\d.]+)(?:[\s,]+([-\d.]+))?\s*\)/i);
       const sM = placementTransform.match(/scale\(\s*([-\d.]+)(?:[\s,]+([-\d.]+))?\s*\)/i);
       const pTx = tM ? Number.parseFloat(tM[1]) : 0;
       const pTy = tM && tM[2] !== undefined ? Number.parseFloat(tM[2]) : 0;
-      const pS = sM ? Math.abs(Number.parseFloat(sM[1])) : 1;
-      if (Number.isFinite(pTx) && Number.isFinite(pTy) && Number.isFinite(pS)) {
-        scenePivotAttr = ` data-pivot="${Math.round(pTx + 300 * pS)},${Math.round(pTy + 840 * pS)}"`;
-      }
+      scale = sM ? Math.abs(Number.parseFloat(sM[1])) : 1;
+      feetX = pTx + 300 * scale;
+      feetY = pTy + 840 * scale;
     }
 
-    // Wrap canonical group inside a fresh positioned wrapper (positive scale only, scene-space pivot preserved)
+    planned.push({ rawId, id, rootId, canonicalGroup, isStandalone, placementTransform, feetX, feetY, scale });
+  }
+
+  // Deterministic anti-overlap pass: if 2+ standalone rigs crowd too close horizontally,
+  // space them evenly across the safe width on a shared grounded baseline.
+  const standalonePlanned = planned.filter((p) => p.isStandalone);
+  if (standalonePlanned.length >= 2) {
+    const sortedByX = [...standalonePlanned].sort((a, b) => a.feetX - b.feetX);
+    const minGap = Math.max(190, (sceneVw * 0.72) / (standalonePlanned.length + 1));
+    let hasOverlap = false;
+    for (let i = 1; i < sortedByX.length; i++) {
+      if (Math.abs(sortedByX[i].feetX - sortedByX[i - 1].feetX) < minGap) {
+        hasOverlap = true;
+        break;
+      }
+    }
+    if (hasOverlap) {
+      const n = sortedByX.length;
+      const targetScale =
+        Math.round(((sceneVh * (n >= 3 ? 0.36 : 0.42)) / 750) * 100) / 100;
+      const avgFeetY =
+        sortedByX.reduce((acc, p) => acc + p.feetY, 0) / n;
+      const groundedFeetY = Math.round(
+        Math.max(sceneVh * 0.58, Math.min(sceneVh * 0.82, avgFeetY))
+      );
+      sortedByX.forEach((item, idx) => {
+        const cx = (sceneVw / (n + 1)) * (idx + 1);
+        const tx = Math.round(cx - 300 * targetScale);
+        const ty = Math.round(groundedFeetY - 840 * targetScale);
+        item.scale = targetScale;
+        item.feetX = cx;
+        item.feetY = groundedFeetY;
+        item.placementTransform = `translate(${tx},${ty}) scale(${targetScale})`;
+      });
+    }
+  }
+
+  for (const item of planned) {
+    const { rootId, canonicalGroup, isStandalone, placementTransform, feetX, feetY } = item;
+    const scenePivotAttr =
+      isStandalone && placementTransform
+        ? ` data-pivot="${Math.round(feetX)},${Math.round(feetY)}"`
+        : '';
+
     const mergedGroup = placementTransform
       ? `<g id="${rootId}"${scenePivotAttr} transform="${placementTransform}">${canonicalGroup.replace(
           new RegExp(`^<g\\b([^>]*)\\bid\\s*=\\s*["']${rootId}["']`, 'i'),
@@ -557,10 +609,9 @@ export function applyLockedCharacterRigs(
 
     if (extractSvgGroupById(out, rootId)) {
       out = replaceSvgGroupById(out, rootId, mergedGroup);
-    } else if (Object.keys(lockedCharacterSvgs).length === 1 && extractSvgGroupById(out, 'char-root')) {
+    } else if (entries.length === 1 && extractSvgGroupById(out, 'char-root')) {
       out = replaceSvgGroupById(out, 'char-root', mergedGroup);
     } else {
-      // Insert inside #subject if placeholder was omitted
       const subjOpen = /<g\b[^>]*\bid\s*=\s*["']subject["'][^>]*>/i.exec(out);
       if (subjOpen) {
         if (/\/>\s*$/.test(subjOpen[0])) {

@@ -17,8 +17,10 @@ export interface UnifiedLlmRequest {
   maxOutputTokens?: number;
   jsonMode?: boolean;
   geminiSchema?: Record<string, unknown>;
-  /** Optional Gemini thinkingConfig.thinkingBudget override (-1 = dynamic, >0 = token budget, 0 = off) */
+  /** Optional Gemini 2.5 thinkingBudget override (-1 = dynamic, >0 = token budget, 0 = off) */
   thinkingBudget?: number;
+  /** Optional Gemini 3.x native thinkingLevel ('LOW' | 'MEDIUM' | 'HIGH') */
+  thinkingLevel?: 'LOW' | 'MEDIUM' | 'HIGH';
   timeoutMs?: number;
   abortSignal?: AbortSignal;
 }
@@ -96,11 +98,14 @@ async function callSingleProtocol(
       generationConfig.responseMimeType = 'application/json';
       if (req.geminiSchema) generationConfig.responseSchema = req.geminiSchema;
     }
-    // Respect explicit thinkingBudget when provided (e.g. -1 for dynamic thinking on SVG generation);
+    // Respect explicit thinkingLevel (native for Gemini 3.x) or thinkingBudget (Gemini 2.5);
     // otherwise keep thinkingBudget: 0 on official Gemini 2.5/3.5 flash (non-lite, non-pro) for speed.
     const isGoogleOfficial = baseUrl.includes('generativelanguage.googleapis.com');
+    const isGemini3 = cleanModel.includes('gemini-3');
     if (isGoogleOfficial) {
-      if (typeof req.thinkingBudget === 'number') {
+      if (req.thinkingLevel && isGemini3) {
+        generationConfig.thinkingConfig = { thinkingLevel: req.thinkingLevel };
+      } else if (typeof req.thinkingBudget === 'number') {
         generationConfig.thinkingConfig = { thinkingBudget: req.thinkingBudget };
       } else if (
         !cleanModel.includes('flash-lite') &&

@@ -113,7 +113,7 @@ export default function VisualsTab({
   const [qaBusyId, setQaBusyId] = useState<string | null>(null);
   const [fixPrompts, setFixPrompts] = useState<Record<string, string>>({});
   const [sendCurrentSvgOnFix, setSendCurrentSvgOnFix] = useState(true);
-  const [cleanSvgMode, setCleanSvgMode] = useState(true);
+  const [cleanSvgMode, setCleanSvgMode] = useState(false);
   const [prevSvgBackup, setPrevSvgBackup] = useState<
     Record<string, { svgCode: string; animTracks?: SceneItem['animTracks']; svgQa?: SceneItem['svgQa'] }>
   >({});
@@ -245,11 +245,13 @@ export default function VisualsTab({
             lockedCharacterSvgs: (() => {
               const entries = resolved.characterIds
                 .filter((cid) =>
-                  shouldHardLockCharacter(
-                    scene,
-                    project.svgAssets?.characters?.[cid],
-                    project.continuityMode || 'auto'
-                  )
+                  cleanSvgMode
+                    ? Boolean(project.svgAssets?.characters?.[cid]?.svg)
+                    : shouldHardLockCharacter(
+                        scene,
+                        project.svgAssets?.characters?.[cid],
+                        project.continuityMode || 'auto'
+                      )
                 )
                 .map((cid) => [
                   cid,
@@ -991,8 +993,10 @@ export default function VisualsTab({
               className="accent-[#2563eb]"
             />
             <span>
-              <strong>Canvas Lineless (đẹp kiểu Gemini Web)</strong>{' '}
-              <span className="text-[#6b7280] text-[10px]">— tự neo màu từ Cảnh 1 + DNA nhân vật</span>
+              <strong>Canvas tự vẽ (tắt ghép cứng Rig)</strong>{' '}
+              <span className="text-[#6b7280] text-[10px]">
+                — chỉ bật khi chưa có nhân vật mẫu; đã có Rig AI nên <b>TẮT</b> để không lệch/lìa cổ
+              </span>
             </span>
           </label>
 
@@ -1096,6 +1100,61 @@ export default function VisualsTab({
               </div>
             </div>
           )}
+
+          {/* Safeguard warnings: missing character rigs or artStyleId <-> styleBible mismatch */}
+          {(() => {
+            const activeArtStyle = getArtStylePreset(project.artStyleId);
+            const charRigCount = Object.values(project.svgAssets?.characters || {}).filter((c) =>
+              Boolean(c?.svg?.trim())
+            ).length;
+            const castCount = (project.svgAssets?.cast || []).length;
+            const hasSceneCharRefs = project.scenes.some(
+              (sc) => Array.isArray(sc.characterIds) && sc.characterIds.length > 0
+            );
+            const missingRigs = charRigCount === 0 && (castCount > 0 || hasSceneCharRefs);
+            const sbLower = (project.styleBible || '').toLowerCase();
+            const styleMismatch =
+              project.artStyleId !== 'custom' &&
+              ((/(lineless|không viền đen|flat vector storytelling|flat-vector)/i.test(sbLower) &&
+                project.artStyleId !== 'lineless-flat') ||
+                (/(dark manga|ink-noir|film-noir)/i.test(sbLower) &&
+                  project.artStyleId !== 'ink-noir') ||
+                (/(paper cut-out|giấy đen tối giản)/i.test(sbLower) &&
+                  project.artStyleId !== 'minimal-dark-paper'));
+            if (!missingRigs && !styleMismatch) return null;
+            return (
+              <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-2 space-y-1.5 text-[10px] leading-relaxed text-[#92400e]">
+                {styleMismatch && (
+                  <div className="flex items-start justify-between gap-2">
+                    <span>
+                      ⚠️ <strong>Phong cách &amp; Style Bible đang lệch nhau</strong> (đang chọn{' '}
+                      <code>{activeArtStyle.name}</code>). AI có thể vẽ nửa nạc nửa mỡ.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateProject((p) => ({
+                          ...p,
+                          styleBible: activeArtStyle.defaultStyleBible,
+                        }));
+                        onNotify(`Đã đồng bộ Style Bible theo "${activeArtStyle.name}".`);
+                      }}
+                      className="shrink-0 px-2 py-0.5 rounded bg-[#d97706] hover:bg-[#b45309] text-white font-semibold cursor-pointer"
+                    >
+                      Đồng bộ
+                    </button>
+                  </div>
+                )}
+                {missingRigs && (
+                  <div>
+                    ⚠️ <strong>Chưa có nhân vật mẫu (Rig AI):</strong> vào mục{' '}
+                    <strong>Dàn nhân vật</strong> bấm <em>Tạo Rig AI</em> trước khi vẽ hàng loạt
+                    (và tắt <em>Canvas Lineless</em> nếu muốn ghép cứng đồng bộ 100%).
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Single-scene QA + Undo redraw row (batch "Chấm QA hết" lives on Timeline header) */}
           <div className="flex items-center gap-2">

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { callUnifiedLlm } from '@/lib/llmProvider';
-import { stripDuplicateDwDefs } from '@/lib/mangaTextures';
+import { scopeSvgDefsIds, stripDuplicateDwDefs } from '@/lib/mangaTextures';
 import { resolveLlmProvider } from '@/lib/resolveProvider';
 import { normalizeReferenceSvgForPrompt } from '@/lib/svgRaster';
 import { slugifyEntityId } from '@/lib/svgContinuity';
@@ -47,6 +47,12 @@ export async function POST(req: NextRequest) {
       typeof body.colorPaletteId === 'string' ? body.colorPaletteId : artStyle.defaultPaletteId
     );
     const styleBible = String(body.styleBible ?? '').trim();
+    const isLineless =
+      artStyle.id === 'lineless-flat' ||
+      /(lineless|không viền đen|flat vector storytelling|flat-vector)/i.test(styleBible);
+    const artStyleLine = isLineless
+      ? `- Style: Lineless Flat Vector (NO outlines around furniture/props; follow Style Bible strictly).`
+      : `- Style: ${artStyle.name} (${artStyle.mood}) — ${artStyle.svgArtDirection}\n- Palette: ${palette.name} (bg ${palette.bgColor}, line/rim ${palette.frameColor})`;
     const rawRefSvg = typeof body.referenceSvg === 'string' ? body.referenceSvg.trim() : '';
     const refSvg = rawRefSvg
       ? normalizeReferenceSvgForPrompt(
@@ -84,8 +90,7 @@ LOCATION MODEL SHEET:
 - Architectural anchors & atmosphere: ${visualDesc}
 
 ART STYLE & PALETTE:
-- Style: ${artStyle.name} (${artStyle.mood}) — ${artStyle.svgArtDirection}
-- Palette: ${palette.name} (bg ${palette.bgColor}, line/rim ${palette.frameColor})
+${artStyleLine}
 ${styleBible ? `- Style Bible:\n${styleBible}\n` : ''}${
             refSvg
               ? `\nSTYLE REFERENCE SVG (match stroke style, shading, color glow & visual polish ONLY — do NOT copy unrelated objects/text):\n${refSvg}\n`
@@ -96,7 +101,7 @@ STRICT RULES:
 2. Put distant architecture/sky/walls/windows inside <g id="bg">, and foreground-facing furniture/doors/major props inside <g id="mid">.
 3. Clear 3D perspective & depth with 3–6 memorable architectural anchors.
 4. ${artStyle.svgBottomZoneHint}
-5. NO <filter>, NO feGaussianBlur, NO <text>, NO dw-* redeclarations.`
+5. NO <filter>, NO feGaussianBlur, NO <style> tags (use inline fill/stroke attributes only), NO <text>, NO dw-* redeclarations.`
         : `You are a master 2D Prop Designer & SVG Asset Artist for motion comics.
 Design ONE clean, reusable PROP SVG on a transparent background (NO background rectangle, NO room scenery, NO characters, NO text/watermarks).
 
@@ -114,8 +119,7 @@ PROP MODEL SHEET:
 - Description: ${visualDesc}
 
 ART STYLE & PALETTE:
-- Style: ${artStyle.name} (${artStyle.mood}) — ${artStyle.svgArtDirection}
-- Palette: ${palette.name} (bg mood ${palette.bgColor}, line/rim ${palette.frameColor})
+${artStyleLine}
 ${styleBible ? `- Style Bible:\n${styleBible}\n` : ''}${
             refSvg
               ? `\nSTYLE REFERENCE SVG (match stroke style, shading, color glow & polish ONLY):\n${refSvg}\n`
@@ -137,8 +141,10 @@ STRICT RULES:
       fallbackModels: ['gemini-3.5-flash-lite', 'gemini-2.5-flash'],
       prompt,
       temperature: 0.65,
-      maxOutputTokens: 8192,
-      timeoutMs: protocol === 'opencode-cli' ? 120_000 : 75_000,
+      maxOutputTokens: 32768,
+      thinkingLevel: 'HIGH',
+      thinkingBudget: 24576,
+      timeoutMs: protocol === 'opencode-cli' ? 120_000 : 180_000,
       abortSignal: req.signal,
     });
 
@@ -154,7 +160,7 @@ STRICT RULES:
       );
     }
 
-    const svg = stripDuplicateDwDefs(rawSvg)
+    const svg = scopeSvgDefsIds(stripDuplicateDwDefs(rawSvg), `${kind}-${entityId}`)
       .replace(/<!--[\s\S]*?-->/g, '')
       .replace(/>\s+</g, '><')
       .replace(/\s{2,}/g, ' ')

@@ -1060,7 +1060,9 @@ export default function StudioApp() {
         artStyleId: project.artStyleId || 'ink-noir',
         styleBible: project.styleBible || '',
         referenceSvg: project.referenceSvg,
-        cleanMode: true,
+        cleanMode:
+          project.artStyleId === 'lineless-flat' &&
+          Object.values(project.svgAssets?.characters || {}).every((c) => !c?.svg?.trim()),
         svgQaEnabled: project.svgQaEnabled,
         svgQaThreshold: project.svgQaThreshold,
         svgQaMaxRetries: project.svgQaMaxRetries,
