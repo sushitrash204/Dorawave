@@ -856,19 +856,19 @@ const CanvasPreview = forwardRef<CanvasPreviewHandle, CanvasPreviewProps>(
             voiceAudioRef.current = null;
           }
 
-          if (project.sfxEnabled !== false) {
+          if (project.sfxEnabled === true) {
             const amb = entry.scene.ambience || (entry.scene.weatherEffect === 'rain' ? 'rain' : 'none');
-            sfxRef.current?.startAmbience(amb, 0.22);
+            sfxRef.current?.startAmbience(amb, 0.08);
           }
         }
 
         // Fire one-shot SFX cues at exact normalized progress
-        if (project.sfxEnabled !== false && Array.isArray(entry.scene.sfxCues)) {
+        if (project.sfxEnabled === true && Array.isArray(entry.scene.sfxCues)) {
           entry.scene.sfxCues.forEach((cue, idx) => {
             const cueKey = `${entry.scene.id}:${idx}`;
             if (progress >= cue.atT && !firedCuesRef.current.has(cueKey)) {
               firedCuesRef.current.add(cueKey);
-              sfxRef.current?.playCue(cue.type, 0.55);
+              sfxRef.current?.playCue(cue.type, 0.2);
             }
           });
         }
@@ -935,9 +935,9 @@ const CanvasPreview = forwardRef<CanvasPreviewHandle, CanvasPreviewProps>(
             } else {
               voiceAudioRef.current = null;
             }
-            if (project.sfxEnabled !== false) {
+            if (project.sfxEnabled === true) {
               const amb = entry.scene.ambience || (entry.scene.weatherEffect === 'rain' ? 'rain' : 'none');
-              sfxRef.current?.startAmbience(amb, 0.22);
+              sfxRef.current?.startAmbience(amb, 0.08);
             }
           }
         }

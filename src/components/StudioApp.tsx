@@ -1162,6 +1162,9 @@ export default function StudioApp() {
             ),
           }));
           voiceOk++;
+          if (project.ttsModel === 'edge-tts' && i < missingVoice.length - 1) {
+            await new Promise((r) => setTimeout(r, 1000));
+          }
           break;
         } catch (err) {
           if ((err instanceof Error && err.name === 'AbortError') || stopAutoRef.current || controller.signal.aborted) {

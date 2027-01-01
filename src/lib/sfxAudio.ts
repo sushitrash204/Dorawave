@@ -36,7 +36,7 @@ export class SfxEngine {
     this.activeAmbience = 'none';
   }
 
-  startAmbience(type: SceneAmbience, volume = 0.22) {
+  startAmbience(type: SceneAmbience, volume = 0.08) {
     if (type === this.activeAmbience) return;
     this.stopAmbience();
     if (type === 'none' || volume <= 0) return;
@@ -94,7 +94,7 @@ export class SfxEngine {
     }
   }
 
-  playCue(type: SceneSfxCue['type'], volume = 0.5) {
+  playCue(type: SceneSfxCue['type'], volume = 0.2) {
     const ctx = this.ensureContext();
     if (!ctx || volume <= 0) return;
     const now = ctx.currentTime;

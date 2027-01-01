@@ -112,6 +112,9 @@ export default function VoiceTab({
       for (let i = 0; i < targets.length; i++) {
         setBatchProgress(`Đang tạo giọng ${i + 1}/${targets.length}...`);
         await generateForScene(targets[i]);
+        if (project.ttsModel === 'edge-tts' && i < targets.length - 1) {
+          await new Promise((r) => setTimeout(r, 1000));
+        }
       }
       setBatchLoading(false);
       setBatchProgress('');

@@ -5,7 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 
 export const runtime = 'nodejs';
-export const maxDuration = 60;
+export const maxDuration = 90;
+
+const MAX_ATTEMPTS = 4;
+const RETRY_DELAYS_MS = [1500, 3000, 5000];
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function resolveEdgeVoice(rawVoice?: string): { voice: string; label: string } {
   const v = String(rawVoice || '').trim();
@@ -15,7 +22,35 @@ function resolveEdgeVoice(rawVoice?: string): { voice: string; label: string } {
   return { voice: 'vi-VN-NamMinhNeural', label: 'Nam Minh (Nam)' };
 }
 
-function runProcess(cmd: string, args: string[], timeoutMs = 40_000): Promise<{ code: number | null; stdout: string; stderr: string }> {
+/**
+ * Normalizes narration text so Edge TTS doesn't insert harsh breaks on newlines,
+ * markdown symbols, ellipses, or em-dashes.
+ */
+function normalizeNarrationForEdgeTts(raw: string): string {
+  return raw
+    .replace(/[`*_#]+/g, '')
+    .replace(/\r?\n+/g, '. ')
+    .replace(/\s*(?:—|–|--)\s*/g, ', ')
+    .replace(/…|\.{3,}/g, ', ')
+    .replace(/;\s*/g, ', ')
+    .replace(/\.\s*\./g, '.')
+    .replace(/,\s*\./g, '.')
+    .replace(/,\s*,+/g, ',')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function isRetryableEdgeError(detail: string): boolean {
+  return /(ConnectionClosedBeforeAudio|NoAudioReceived|close code 1006|1006|WSServerHandshakeError|ClientConnectorError|ServerDisconnectedError|Timeout|Quá thời gian chờ|429|503)/i.test(
+    detail
+  );
+}
+
+function runProcess(
+  cmd: string,
+  args: string[],
+  timeoutMs = 30_000
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
       windowsHide: true,
@@ -74,52 +109,100 @@ export async function POST(req: NextRequest) {
   let tmpPath = '';
   try {
     const body = await req.json();
-    const text = String(body.text ?? '').trim();
-    if (!text) {
+    const rawText = String(body.text ?? '').trim();
+    if (!rawText) {
       return NextResponse.json({ error: 'Thiếu nội dung lời đọc.' }, { status: 400 });
     }
+    const text = normalizeNarrationForEdgeTts(rawText);
+    const wordCount = text.split(/\s+/).filter(Boolean).length;
+    // Detect obvious mid-sentence WebSocket truncation (normal Vietnamese rate is ~2.8-4.2 words/sec).
+    const minExpectedSec = wordCount >= 8 ? wordCount * 0.14 : 0.4;
 
     const { voice, label } = resolveEdgeVoice(body.voiceName);
     const rate = typeof body.rate === 'string' && /^[+-]?\d+%$/.test(body.rate.trim()) ? body.rate.trim() : '-6%';
     const pitch = typeof body.pitch === 'string' && /^[+-]?\d+Hz$/i.test(body.pitch.trim()) ? body.pitch.trim() : '-2Hz';
-
-    tmpPath = path.join(os.tmpdir(), `dorawave-edge-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.mp3`);
-
     const pyCmd = process.platform === 'win32' ? 'python' : 'python3';
-    const res = await runProcess(pyCmd, [
-      '-m',
-      'edge_tts',
-      '--voice',
-      voice,
-      `--rate=${rate}`,
-      `--pitch=${pitch}`,
-      '--text',
-      text,
-      '--write-media',
-      tmpPath,
-    ]);
 
-    if (res.code !== 0) {
-      const detail = (res.stderr || res.stdout || '').trim().slice(0, 260);
-      return NextResponse.json(
-        { error: `Lỗi Edge TTS (${voice}): ${detail || `exit code ${res.code}`}` },
-        { status: 502 }
+    let lastError = '';
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+      if (tmpPath) {
+        await fs.unlink(tmpPath).catch(() => {});
+        tmpPath = '';
+      }
+      tmpPath = path.join(
+        os.tmpdir(),
+        `dorawave-edge-${Date.now()}-${attempt}-${Math.random().toString(36).slice(2, 7)}.mp3`
       );
+
+      try {
+        const res = await runProcess(
+          pyCmd,
+          [
+            '-m',
+            'edge_tts',
+            '--voice',
+            voice,
+            `--rate=${rate}`,
+            `--pitch=${pitch}`,
+            '--text',
+            text,
+            '--write-media',
+            tmpPath,
+          ],
+          30_000
+        );
+
+        if (res.code !== 0) {
+          const detail = (res.stderr || res.stdout || '').trim().slice(0, 260);
+          lastError = detail || `exit code ${res.code}`;
+          if (attempt < MAX_ATTEMPTS && isRetryableEdgeError(lastError)) {
+            await sleep(RETRY_DELAYS_MS[attempt - 1] ?? 5000);
+            continue;
+          }
+          break;
+        }
+
+        const mp3 = await fs.readFile(tmpPath);
+        if (!mp3.length) {
+          lastError = 'Edge TTS trả về file rỗng.';
+          if (attempt < MAX_ATTEMPTS) {
+            await sleep(RETRY_DELAYS_MS[attempt - 1] ?? 5000);
+            continue;
+          }
+          break;
+        }
+
+        const durationSec = await measureAudioDuration(tmpPath, text);
+        if (durationSec < minExpectedSec && attempt < MAX_ATTEMPTS) {
+          lastError = `Audio nghi bị cụt (${durationSec}s cho ${wordCount} từ).`;
+          await sleep(RETRY_DELAYS_MS[attempt - 1] ?? 5000);
+          continue;
+        }
+
+        return NextResponse.json({
+          audioDataUrl: `data:audio/mpeg;base64,${mp3.toString('base64')}`,
+          durationSec,
+          modelUsed: 'edge-tts',
+          voiceName: label,
+          edgeVoiceId: voice,
+          attempts: attempt,
+        });
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : 'Lỗi không xác định khi chạy Edge TTS.';
+        if (attempt < MAX_ATTEMPTS && isRetryableEdgeError(lastError)) {
+          await sleep(RETRY_DELAYS_MS[attempt - 1] ?? 5000);
+          continue;
+        }
+        break;
+      }
     }
 
-    const mp3 = await fs.readFile(tmpPath);
-    if (!mp3.length) {
-      return NextResponse.json({ error: 'Edge TTS trả về file rỗng.' }, { status: 502 });
-    }
-    const durationSec = await measureAudioDuration(tmpPath, text);
-
-    return NextResponse.json({
-      audioDataUrl: `data:audio/mpeg;base64,${mp3.toString('base64')}`,
-      durationSec,
-      modelUsed: 'edge-tts',
-      voiceName: label,
-      edgeVoiceId: voice,
-    });
+    return NextResponse.json(
+      {
+        error: `Lỗi Edge TTS (${voice}) sau ${MAX_ATTEMPTS} lần thử: ${lastError || 'Microsoft ngắt kết nối.'}`,
+      },
+      { status: 502 }
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Lỗi không xác định khi chạy Edge TTS.';
     return NextResponse.json({ error: message }, { status: 500 });

@@ -1812,7 +1812,7 @@ export default function VisualsTab({
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={project.sfxEnabled !== false}
+                    checked={project.sfxEnabled === true}
                     onChange={(e) => onUpdateProject((p) => ({ ...p, sfxEnabled: e.target.checked }))}
                     className="accent-[#2563eb]"
                   />

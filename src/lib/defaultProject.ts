@@ -122,7 +122,7 @@ export function createDefaultProject(): StoryProject {
     subtitleColor: '#f4f1ea',
     showWaveform: false,
     showSceneBadge: false,
-    sfxEnabled: true,
+    sfxEnabled: false,
     voiceVolume: 1,
     bgmVolume: 0.25,
     scenes: [
