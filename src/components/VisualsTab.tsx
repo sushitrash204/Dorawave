@@ -1724,8 +1724,8 @@ export default function VisualsTab({
                     className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#f8f9fb] border border-[#e5e7eb] cursor-pointer hover:border-[#cbd5e1]"
                   >
                     <div className="min-w-0">
-                      <span className="block text-[10px] text-[#4b5563] leading-tight">{c.label}</span>
-                      <span className="font-mono text-[10px] text-[#111827] uppercase">{c.value}</span>
+                      <span className="block text-[11px] text-[#4b5563] leading-snug">{c.label}</span>
+                      <span className="font-mono text-[11px] text-[#111827] uppercase">{c.value}</span>
                     </div>
                     <input
                       type="color"

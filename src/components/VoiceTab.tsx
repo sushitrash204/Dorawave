@@ -56,6 +56,8 @@ export default function VoiceTab({
           : project.ttsModel.toLowerCase().includes('live')
           ? '/api/live-tts'
           : '/api/tts';
+      const rateVal = typeof project.voiceRate === 'number' ? Math.round(project.voiceRate) : -6;
+      const edgeRate = `${rateVal >= 0 ? '+' : ''}${rateVal}%`;
       const res = await fetch(endpoint, {
         method: 'POST',
         headers,
@@ -64,6 +66,7 @@ export default function VoiceTab({
           voiceName: project.voiceName,
           voiceStyle: project.voiceStyle || '',
           model: project.ttsModel,
+          rate: edgeRate,
         }),
       });
       const data = await res.json();
@@ -472,6 +475,53 @@ export default function VoiceTab({
           />
         </div>
 
+        {/* Per-story speaking rate (applies directly when generating Edge TTS audio & exporting MP4) */}
+        {(() => {
+          const curRate = typeof project.voiceRate === 'number' ? Math.round(project.voiceRate) : -6;
+          const labelRate = `${curRate >= 0 ? '+' : ''}${curRate}%`;
+          const presets = [
+            { label: 'Chậm (Kinh dị)', value: -12 },
+            { label: 'Kể chuyện', value: -6 },
+            { label: 'Chuẩn', value: 0 },
+            { label: 'Nhanh', value: 8 },
+          ];
+          return (
+            <div className="pt-2.5 border-t border-[#e5e7eb] space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-[#374151]">Tốc độ đọc (Edge TTS · áp dụng khi xuất MP4)</span>
+                <span className="font-mono font-semibold text-[#2563eb]">{labelRate}</span>
+              </div>
+              <input
+                type="range"
+                min={-25}
+                max={25}
+                step={1}
+                value={curRate}
+                onChange={(e) =>
+                  onUpdateProject((p) => ({ ...p, voiceRate: Number(e.target.value) }))
+                }
+                className="custom-slider w-full bg-[#e5e7eb]"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {presets.map((pr) => (
+                  <button
+                    key={pr.value}
+                    type="button"
+                    onClick={() => onUpdateProject((p) => ({ ...p, voiceRate: pr.value }))}
+                    className={`px-2 py-0.5 rounded text-[11px] font-medium border cursor-pointer transition ${
+                      curRate === pr.value
+                        ? 'bg-[#2563eb] text-white border-[#2563eb]'
+                        : 'bg-white text-[#374151] border-[#d1d5db] hover:border-[#2563eb]'
+                    }`}
+                  >
+                    {pr.label} ({pr.value >= 0 ? `+${pr.value}%` : `${pr.value}%`})
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
+
         <div className="grid grid-cols-2 gap-1.5">
           {VOICE_OPTIONS.map((v) => {
             const active = project.voiceName === v.id;
@@ -487,9 +537,9 @@ export default function VoiceTab({
               >
                 <div className="flex items-center justify-between text-xs font-semibold">
                   <span>{v.label}</span>
-                  <span className="text-[10px] font-normal text-[#6b7280]">{v.gender}</span>
+                  <span className="text-[11px] font-normal text-[#4b5563]">{v.gender}</span>
                 </div>
-                <p className="text-[11px] text-[#6b7280] truncate mt-0.5">{v.note}</p>
+                <p className="text-[11px] text-[#4b5563] truncate mt-0.5">{v.note}</p>
               </button>
             );
           })}

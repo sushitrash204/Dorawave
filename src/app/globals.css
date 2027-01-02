@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 @theme inline {
-  --font-sans: var(--font-body), 'Inter', system-ui, -apple-system, sans-serif;
+  --font-sans: var(--font-body), 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
   --font-mono: var(--font-mono), 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
   --font-display: var(--font-display), 'Anton', Impact, sans-serif;
   --font-hand: var(--font-hand), 'Patrick Hand', cursive;
@@ -38,7 +38,7 @@
     padding: 0;
     background-color: var(--studio-bg);
     color: var(--studio-ink);
-    font-family: var(--font-body), 'Inter', system-ui, -apple-system, sans-serif;
+    font-family: var(--font-body), 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     overflow: hidden;
   }
@@ -89,6 +89,11 @@
   color: var(--studio-ink);
   outline: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.studio-input::placeholder {
+  color: #525965;
+  opacity: 1;
 }
 
 .studio-input:hover:not(:disabled) {

@@ -1,8 +1,8 @@
 import type { Metadata } from 'next';
-import { Anton, Inter, JetBrains_Mono, Patrick_Hand } from 'next/font/google';
+import { Anton, Be_Vietnam_Pro, JetBrains_Mono, Patrick_Hand } from 'next/font/google';
 import './globals.css';
 
-const inter = Inter({
+const beVietnamPro = Be_Vietnam_Pro({
   subsets: ['vietnamese', 'latin'],
   weight: ['400', '500', '600', '700'],
   variable: '--font-body',
@@ -44,7 +44,7 @@ export default function RootLayout({
   return (
     <html
       lang="vi"
-      className={`${inter.variable} ${jetbrainsMono.variable} ${anton.variable} ${patrickHand.variable}`}
+      className={`${beVietnamPro.variable} ${jetbrainsMono.variable} ${anton.variable} ${patrickHand.variable}`}
       suppressHydrationWarning
     >
       <body

@@ -1142,6 +1142,9 @@ export default function StudioApp() {
               text: sc.narration,
               voiceName: project.voiceName,
               model: project.ttsModel,
+              rate: `${(typeof project.voiceRate === 'number' ? Math.round(project.voiceRate) : -6) >= 0 ? '+' : ''}${
+                typeof project.voiceRate === 'number' ? Math.round(project.voiceRate) : -6
+              }%`,
             }),
           });
           const data = await res.json();
@@ -1269,7 +1272,7 @@ export default function StudioApp() {
               className={`px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
                 project.aspectRatio === ratio
                   ? 'bg-white text-[#111827] shadow-xs'
-                  : 'text-[#6b7280] hover:text-[#111827]'
+                  : 'text-[#4b5563] hover:text-[#111827]'
               }`}
             >
               {ratio}
@@ -1371,7 +1374,7 @@ export default function StudioApp() {
                   <Icon className="w-4 h-4" />
                   <span className="text-[11px] font-medium leading-none">{item.label.split(' ')[0]}</span>
                   {badge && (
-                    <span className="text-[10px] font-mono tabular-nums text-[#6b7280] leading-none">
+                    <span className="text-[11px] font-mono tabular-nums text-[#4b5563] leading-none">
                       {badge}
                     </span>
                   )}
@@ -1678,7 +1681,7 @@ export default function StudioApp() {
               !project.scenes.some((s) => Boolean(s.svgCode?.trim()))
             }
             onClick={runBatchQaAll}
-            className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#cbd5e1] bg-white hover:bg-[#eff6ff] hover:border-[#3b82f6] text-[10px] font-semibold text-[#111827] hover:text-[#1d4ed8] transition cursor-pointer disabled:opacity-45"
+            className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#cbd5e1] bg-white hover:bg-[#eff6ff] hover:border-[#3b82f6] text-[11px] font-semibold text-[#111827] hover:text-[#1d4ed8] transition cursor-pointer disabled:opacity-45"
             title="Chấm QA toàn bộ cảnh có SVG bằng Gemini Decision và gắn tick ✓ / ! trên từng cảnh"
           >
             {qaAllRunning ? (
@@ -1738,7 +1741,7 @@ export default function StudioApp() {
                       className="w-2 h-2 rounded-full shrink-0"
                       style={{ backgroundColor: scene.accentColor || '#2563eb' }}
                     />
-                    <span className="text-[11px] font-mono font-semibold text-[#6b7280] shrink-0">
+                    <span className="text-[11px] font-mono font-semibold text-[#4b5563] shrink-0">
                       {String(index + 1).padStart(2, '0')}
                     </span>
                     <span className="text-xs font-semibold text-[#111827] truncate">{scene.title}</span>
@@ -1781,13 +1784,13 @@ export default function StudioApp() {
                 </div>
 
                 {/* Middle narration snippet */}
-                <p className="text-[11px] text-[#6b7280] line-clamp-1 leading-tight">
+                <p className="text-[11px] text-[#4b5563] line-clamp-1 leading-snug">
                   {scene.narration || scene.visualPrompt}
                 </p>
 
                 {/* Bottom row: duration + readiness icons */}
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-mono tabular-nums text-[#6b7280]">{duration.toFixed(1)}s</span>
+                  <span className="font-mono tabular-nums text-[#4b5563]">{duration.toFixed(1)}s</span>
                   <div className="flex items-center gap-1.5">
                     <span
                       title={hasVisual ? 'Đã có hình / SVG' : 'Chưa có hình'}

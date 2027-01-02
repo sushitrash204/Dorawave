@@ -548,7 +548,7 @@ export function CastRegistryPanel({
             {propCount > 0 ? ` · ${propCount} đạo cụ` : ''})
           </span>
         </span>
-        <span className="flex items-center gap-1.5 text-[10px] font-normal text-[#6b7280]">
+        <span className="flex items-center gap-1.5 text-[11px] font-normal text-[#4b5563]">
           {(lockedCharCount > 0 || lockedLocCount > 0) && (
             <span className="text-[#15803d] font-medium">
               {lockedCharCount + lockedLocCount} mẫu SVG
@@ -1137,10 +1137,10 @@ export function SceneEntityChips({ project, scene, onUpdateScene }: SceneEntityC
           <button
             type="button"
             onClick={() => onUpdateScene({ characterIds: [] })}
-            className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
+            className={`px-1.5 py-0.5 rounded border text-[11px] cursor-pointer ${
               Array.isArray(scene.characterIds) && scene.characterIds.length === 0
                 ? 'bg-[#fef2f2] border-[#fecaca] text-[#be123c] font-semibold'
-                : 'bg-[#f8f9fb] border-[#e5e7eb] text-[#6b7280] hover:text-[#111827]'
+                : 'bg-[#f8f9fb] border-[#e5e7eb] text-[#4b5563] hover:text-[#111827]'
             }`}
             title="Đánh dấu cảnh này không có nhân vật (tránh gửi nhầm SVG người)"
           >
@@ -1158,23 +1158,23 @@ export function SceneEntityChips({ project, scene, onUpdateScene }: SceneEntityC
                   key={cid}
                   type="button"
                   onClick={() => toggleChar(cid)}
-                  className={`px-1.5 py-0.5 rounded border text-[10px] flex items-center gap-1 cursor-pointer transition ${
+                  className={`px-1.5 py-0.5 rounded border text-[11px] flex items-center gap-1 cursor-pointer transition ${
                     active
                       ? hasSvg
                         ? 'bg-[#f0fdf4] border-[#86efac] text-[#15803d] font-semibold'
                         : 'bg-[#eff6ff] border-[#93c5fd] text-[#1d4ed8] font-semibold'
-                      : 'bg-[#f8f9fb] border-[#e5e7eb] text-[#6b7280] hover:text-[#111827]'
+                      : 'bg-[#f8f9fb] border-[#e5e7eb] text-[#4b5563] hover:text-[#111827]'
                   }`}
                   title={hasSvg ? 'Đã có SVG mẫu — sẽ tái sử dụng rig' : 'Chưa có mẫu — sẽ tạo mới tách biệt'}
                 >
                   <span>{label}</span>
-                  {active && <span className="opacity-75">{hasSvg ? '· mẫu' : '· mới'}</span>}
+                  {active && <span className="font-normal">{hasSvg ? '· mẫu' : '· mới'}</span>}
                 </button>
               );
             })}
           </div>
         ) : (
-          <p className="text-[10px] text-[#9ca3af]">
+          <p className="text-[11px] text-[#4b5563]">
             Chưa có nhân vật — thêm ở mục “Nhân vật, Bối cảnh &amp; Đạo cụ” phía trên.
           </p>
         )}
@@ -1194,7 +1194,7 @@ export function SceneEntityChips({ project, scene, onUpdateScene }: SceneEntityC
             })
           }
           placeholder="vd: apartment-living"
-          className="studio-input flex-1 px-2 py-1 font-mono text-[10px]"
+          className="studio-input flex-1 px-2 py-1 font-mono text-[11px]"
         />
         <datalist id={`dw-locs-${project.id}`}>
           {allKnownLocIds.map((lk) => (
@@ -1203,7 +1203,7 @@ export function SceneEntityChips({ project, scene, onUpdateScene }: SceneEntityC
         </datalist>
         {scene.locationKey && (
           <span
-            className={`px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 ${
+            className={`px-1.5 py-0.5 rounded text-[11px] font-medium shrink-0 ${
               storedLocs[slugifyEntityId(scene.locationKey)]?.svg
                 ? 'bg-[#f0fdf4] text-[#15803d]'
                 : 'bg-[#eff6ff] text-[#1d4ed8]'
@@ -1230,16 +1230,16 @@ export function SceneEntityChips({ project, scene, onUpdateScene }: SceneEntityC
                   key={pid}
                   type="button"
                   onClick={() => toggleProp(pid)}
-                  className={`px-1.5 py-0.5 rounded border text-[10px] flex items-center gap-1 cursor-pointer transition ${
+                  className={`px-1.5 py-0.5 rounded border text-[11px] flex items-center gap-1 cursor-pointer transition ${
                     active
                       ? hasSvg
                         ? 'bg-[#f0fdf4] border-[#86efac] text-[#15803d] font-semibold'
                         : 'bg-[#eff6ff] border-[#93c5fd] text-[#1d4ed8] font-semibold'
-                      : 'bg-[#f8f9fb] border-[#e5e7eb] text-[#6b7280] hover:text-[#111827]'
+                      : 'bg-[#f8f9fb] border-[#e5e7eb] text-[#4b5563] hover:text-[#111827]'
                   }`}
                 >
                   <span>{label}</span>
-                  {active && <span className="opacity-75">{hasSvg ? '· mẫu' : '· mới'}</span>}
+                  {active && <span className="font-normal">{hasSvg ? '· mẫu' : '· mới'}</span>}
                 </button>
               );
             })}

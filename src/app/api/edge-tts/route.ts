@@ -23,19 +23,12 @@ function resolveEdgeVoice(rawVoice?: string): { voice: string; label: string } {
 }
 
 /**
- * Normalizes narration text so Edge TTS doesn't insert harsh breaks on newlines,
- * markdown symbols, ellipses, or em-dashes.
+ * Lightly cleans markdown/newlines while preserving natural punctuation pauses.
  */
 function normalizeNarrationForEdgeTts(raw: string): string {
   return raw
     .replace(/[`*_#]+/g, '')
-    .replace(/\r?\n+/g, '. ')
-    .replace(/\s*(?:—|–|--)\s*/g, ', ')
-    .replace(/…|\.{3,}/g, ', ')
-    .replace(/;\s*/g, ', ')
-    .replace(/\.\s*\./g, '.')
-    .replace(/,\s*\./g, '.')
-    .replace(/,\s*,+/g, ',')
+    .replace(/\r?\n+/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim();
 }
@@ -119,8 +112,18 @@ export async function POST(req: NextRequest) {
     const minExpectedSec = wordCount >= 8 ? wordCount * 0.14 : 0.4;
 
     const { voice, label } = resolveEdgeVoice(body.voiceName);
-    const rate = typeof body.rate === 'string' && /^[+-]?\d+%$/.test(body.rate.trim()) ? body.rate.trim() : '-6%';
-    const pitch = typeof body.pitch === 'string' && /^[+-]?\d+Hz$/i.test(body.pitch.trim()) ? body.pitch.trim() : '-2Hz';
+    const rawRate = typeof body.rate === 'string' ? body.rate.trim() : '';
+    const rate = /^[+-]\d+%$/.test(rawRate)
+      ? rawRate
+      : /^\d+%$/.test(rawRate)
+      ? `+${rawRate}`
+      : '-6%';
+    const rawPitch = typeof body.pitch === 'string' ? body.pitch.trim() : '';
+    const pitch = /^[+-]\d+Hz$/i.test(rawPitch)
+      ? rawPitch
+      : /^\d+Hz$/i.test(rawPitch)
+      ? `+${rawPitch}`
+      : '-2Hz';
     const pyCmd = process.platform === 'win32' ? 'python' : 'python3';
 
     let lastError = '';
@@ -153,9 +156,10 @@ export async function POST(req: NextRequest) {
         );
 
         if (res.code !== 0) {
-          const detail = (res.stderr || res.stdout || '').trim().slice(0, 260);
-          lastError = detail || `exit code ${res.code}`;
-          if (attempt < MAX_ATTEMPTS && isRetryableEdgeError(lastError)) {
+          const fullDetail = (res.stderr || res.stdout || '').trim();
+          // Keep the tail of Python tracebacks where the actual exception message appears.
+          lastError = fullDetail.length > 360 ? fullDetail.slice(-360) : fullDetail || `exit code ${res.code}`;
+          if (attempt < MAX_ATTEMPTS && isRetryableEdgeError(fullDetail)) {
             await sleep(RETRY_DELAYS_MS[attempt - 1] ?? 5000);
             continue;
           }

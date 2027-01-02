@@ -901,6 +901,8 @@ export interface StoryProject {
   filmGrain?: boolean;
   showPivots?: boolean;
   voiceVolume: number;
+  /** Per-project Edge TTS speaking rate offset in percent (e.g. -12 slow horror, -6 storytelling, 0 normal, +8 brisk) */
+  voiceRate?: number;
   bgmVolume: number;
   sfxEnabled?: boolean;
   bgmUrl?: string;

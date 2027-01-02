@@ -137,7 +137,7 @@ export default function ReferenceSvgBox({
             <button
               type="button"
               onClick={() => uploadRef.current?.click()}
-              className="studio-btn-secondary px-2 py-1 text-[10px] flex items-center gap-1 cursor-pointer"
+              className="studio-btn-secondary px-2 py-1 text-[11px] flex items-center gap-1 cursor-pointer"
             >
               <Upload className="w-3 h-3" /> Tải .svg
             </button>
@@ -151,7 +151,7 @@ export default function ReferenceSvgBox({
                   }));
                   onNotify(`Đã lấy SVG của "${selectedScene.title}" làm mẫu tham chiếu.`);
                 }}
-                className="studio-btn-secondary px-2 py-1 text-[10px] cursor-pointer"
+                className="studio-btn-secondary px-2 py-1 text-[11px] cursor-pointer"
               >
                 Lấy từ cảnh này
               </button>
@@ -160,7 +160,7 @@ export default function ReferenceSvgBox({
               <button
                 type="button"
                 onClick={() => onUpdateProject((p) => ({ ...p, referenceSvg: '' }))}
-                className="px-2 py-1 rounded border border-[#fecdd3] text-[#e11d48] text-[10px] hover:bg-[#fff1f2] cursor-pointer ml-auto"
+                className="px-2 py-1 rounded border border-[#fecdd3] text-[#e11d48] text-[11px] hover:bg-[#fff1f2] cursor-pointer ml-auto"
               >
                 Xóa mẫu
               </button>
@@ -279,7 +279,7 @@ export default function ReferenceSvgBox({
               </div>
             )}
 
-          <p className="text-[10px] text-[#6b7280] leading-relaxed">
+          <p className="text-xs text-[#4b5563] leading-relaxed">
             Dùng chung giữa tab Kịch &amp; Hình/SVG: AI sẽ ưu tiên format &amp; tông màu của mẫu này khi vẽ SVG (tối đa 20k ký tự) và Gemini Decision chấm đối chiếu trực tiếp theo ảnh mẫu.
           </p>
         </div>
